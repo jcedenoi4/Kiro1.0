@@ -7,7 +7,7 @@
 | **Autor** | Jilmar Cedeño |
 | **Correo** | jcedenoi4@uteq.edu.ec |
 | **Fecha** | Junio 2026 |
-| **Repositorio** | crispdm-Cedeño-P1 |
+| **Repositorio** | Cedeño-P1 |
 
 ---
 
