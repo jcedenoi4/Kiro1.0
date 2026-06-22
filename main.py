@@ -1,0 +1,7 @@
+"""Compatibilidad: permite seguir ejecutando `python main.py`."""
+
+from app.main import main
+
+
+if __name__ in {"__main__", "__mp_main__"}:
+    main()

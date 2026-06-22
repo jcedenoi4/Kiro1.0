@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.kiro/
+monetdb_data/
+PocketBase/
+.git/
+*.log

@@ -1,0 +1,68 @@
+version: "3.9"
+
+services:
+
+  # ── 1. PocketBase ──────────────────────────────────────────────
+  pocketbase:
+    image: ghcr.io/muchobien/pocketbase:latest
+    container_name: vinotech_pocketbase
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    volumes:
+      - pocketbase_data:/pb/pb_data
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8090/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ── 2. MonetDB ─────────────────────────────────────────────────
+  monetdb:
+    image: monetdb/monetdb:latest
+    container_name: vinotech_monetdb
+    restart: unless-stopped
+    ports:
+      - "50000:50000"
+    environment:
+      - MDB_DB_ADMIN_PASS=monetdb
+    volumes:
+      - monetdb_data:/var/monetdb5/dbfarm
+    healthcheck:
+      test: ["CMD-SHELL", "mclient -u monetdb -d monetdb_data -s 'SELECT 1' 2>/dev/null || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  # ── 3. VinoTech App ────────────────────────────────────────────
+  app:
+    build: .
+    container_name: vinotech_app
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # PocketBase
+      - POCKETBASE_URL=http://pocketbase:8090
+      - ADMIN_EMAIL=jcedenoi4@uteq.edu.ec
+      - ADMIN_PASSWORD=Ji7marJesus@@##
+      - COLLECTION=WineReviews
+      - PAGE_SIZE=200
+      # MonetDB
+      - MONETDB_HOST=monetdb
+      - MONETDB_PORT=50000
+      - MONETDB_DB=monetdb_data
+      - MONETDB_USER=monetdb
+      - MONETDB_PASS=monetdb
+    volumes:
+      - app_data:/app/data
+    depends_on:
+      pocketbase:
+        condition: service_healthy
+      monetdb:
+        condition: service_healthy
+
+volumes:
+  pocketbase_data:
+  monetdb_data:
+  app_data:
