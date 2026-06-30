@@ -8,12 +8,16 @@ Evaluación automática post-ETL y notificaciones en dashboard.
 
 import sys
 import os
+import time
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import monetdb as mdb
+
+_live_cache: dict = {}
+_LIVE_CACHE_TTL = 30
 
 
 def _conectar():
@@ -39,6 +43,19 @@ def _ejecutar(sql: str, params=None):
     finally:
         cur.close()
         conn.close()
+
+
+def _asegurar_rutinas_alertas():
+    try:
+        conn = _conectar()
+        cur = conn.cursor()
+        from app.backend.monetdb_routines import ALERTA_ROUTINES
+        for sql in ALERTA_ROUTINES:
+            cur.execute(sql)
+        cur.close()
+        conn.close()
+    except Exception:
+        pass
 
 
 # ── Creación de tablas ────────────────────────────────────────────
@@ -98,18 +115,10 @@ TIPOS_ALERTA = {
 
 
 def get_alertas(usuario: str = "", solo_activas: bool = False) -> list:
-    condiciones = []
-    params = []
-    if usuario:
-        condiciones.append("usuario = %s")
-        params.append(usuario)
-    if solo_activas:
-        condiciones.append("activa = TRUE")
-    where = ("WHERE " + " AND ".join(condiciones)) if condiciones else ""
+    _asegurar_rutinas_alertas()
     return _query(
-        f"SELECT id_alerta, id_cliente, nombre, tipo, umbral, activa, usuario, creado_en "
-        f"FROM alertas_configuradas {where} ORDER BY id_alerta DESC",
-        params
+        "SELECT * FROM vt_alertas(%s, %s)",
+        [usuario or "", solo_activas]
     )
 
 
@@ -118,14 +127,14 @@ def crear_alerta(nombre: str, tipo: str, umbral: float,
     if tipo not in TIPOS_ALERTA:
         return False, f"Tipo de alerta inválido. Use: {list(TIPOS_ALERTA.keys())}"
     try:
+        _asegurar_rutinas_alertas()
         rows = _query("SELECT COALESCE(MAX(id_alerta), 0) + 1 as nxt FROM alertas_configuradas")
         nxt = rows[0]["nxt"] if rows else 1
         _ejecutar(
-            "INSERT INTO alertas_configuradas "
-            "(id_alerta, id_cliente, nombre, tipo, umbral, activa, usuario, creado_en) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())",
-            [nxt, id_cliente or 0, nombre, tipo, umbral, True, usuario]
+            "CALL vt_insert_alerta(%s, %s, %s, %s, %s, %s)",
+            [nxt, id_cliente or 0, nombre, tipo, umbral, usuario]
         )
+        _live_cache.clear()
         return True, "Alerta creada correctamente."
     except Exception as e:
         return False, str(e)
@@ -136,10 +145,12 @@ def editar_alerta(id_alerta: int, nombre: str, tipo: str,
     if tipo not in TIPOS_ALERTA:
         return False, f"Tipo inválido."
     try:
+        _asegurar_rutinas_alertas()
         _ejecutar(
-            "UPDATE alertas_configuradas SET nombre=%s, tipo=%s, umbral=%s WHERE id_alerta=%s",
-            [nombre, tipo, umbral, id_alerta]
+            "CALL vt_update_alerta(%s, %s, %s, %s)",
+            [id_alerta, nombre, tipo, umbral]
         )
+        _live_cache.clear()
         return True, "Alerta actualizada."
     except Exception as e:
         return False, str(e)
@@ -147,10 +158,12 @@ def editar_alerta(id_alerta: int, nombre: str, tipo: str,
 
 def toggle_alerta(id_alerta: int, activa: bool) -> tuple[bool, str]:
     try:
+        _asegurar_rutinas_alertas()
         _ejecutar(
-            "UPDATE alertas_configuradas SET activa=%s WHERE id_alerta=%s",
-            [activa, id_alerta]
+            "CALL vt_set_alerta_activa(%s, %s)",
+            [id_alerta, activa]
         )
+        _live_cache.clear()
         estado = "activada" if activa else "desactivada"
         return True, f"Alerta {estado}."
     except Exception as e:
@@ -159,8 +172,9 @@ def toggle_alerta(id_alerta: int, activa: bool) -> tuple[bool, str]:
 
 def eliminar_alerta(id_alerta: int) -> tuple[bool, str]:
     try:
-        _ejecutar("DELETE FROM alertas_disparadas WHERE id_alerta=%s", [id_alerta])
-        _ejecutar("DELETE FROM alertas_configuradas WHERE id_alerta=%s", [id_alerta])
+        _asegurar_rutinas_alertas()
+        _ejecutar("CALL vt_delete_alerta(%s)", [id_alerta])
+        _live_cache.clear()
         return True, "Alerta eliminada."
     except Exception as e:
         return False, str(e)
@@ -192,18 +206,10 @@ def evaluar_alertas(log_fn=print) -> int:
 
             if tipo == "precio_menor":
                 # Busca vinos con precio < umbral Y puntuación >= 90 (premium baratos)
-                rows = _query(
-                    """
-                    SELECT COUNT(*) as total, AVG(fr.price) as avg_precio
-                    FROM fact_reviews fr
-                    WHERE fr.price IS NOT NULL
-                      AND fr.price < %s
-                      AND fr.points >= 90
-                    """,
-                    [umbral]
-                )
+                _asegurar_rutinas_alertas()
+                rows = _query("SELECT * FROM vt_evaluar_alerta(%s, %s)", [tipo, umbral])
                 total = rows[0]["total"] if rows else 0
-                valor = rows[0]["avg_precio"] or 0.0
+                valor = rows[0]["valor"] or 0.0
                 if total > 0:
                     _registrar_disparo(id_alerta, alerta["nombre"], tipo, umbral, valor, int(total))
                     disparadas += 1
@@ -211,17 +217,10 @@ def evaluar_alertas(log_fn=print) -> int:
 
             elif tipo == "puntuacion_mayor":
                 # Busca vinos con puntuación > umbral
-                rows = _query(
-                    """
-                    SELECT COUNT(*) as total, AVG(fr.points) as avg_pts
-                    FROM fact_reviews fr
-                    WHERE fr.points IS NOT NULL
-                      AND fr.points > %s
-                    """,
-                    [umbral]
-                )
+                _asegurar_rutinas_alertas()
+                rows = _query("SELECT * FROM vt_evaluar_alerta(%s, %s)", [tipo, umbral])
                 total = rows[0]["total"] if rows else 0
-                valor = rows[0]["avg_pts"] or 0.0
+                valor = rows[0]["valor"] or 0.0
                 if total > 0:
                     _registrar_disparo(id_alerta, alerta["nombre"], tipo, umbral, valor, int(total))
                     disparadas += 1
@@ -233,15 +232,47 @@ def evaluar_alertas(log_fn=print) -> int:
     return disparadas
 
 
+def get_alertas_en_vivo(usuario: str = "") -> list:
+    """Evalúa alertas activas sin registrar disparos repetidos en el historial."""
+    now = time.time()
+    cache_key = usuario or "__all__"
+    cached = _live_cache.get(cache_key)
+    if cached and (now - cached["ts"]) < _LIVE_CACHE_TTL:
+        return cached["val"]
+
+    try:
+        alertas = get_alertas(usuario=usuario, solo_activas=True)
+    except Exception:
+        return []
+
+    resultado = []
+    for alerta in alertas:
+        try:
+            tipo = alerta.get("tipo", "")
+            umbral = float(alerta.get("umbral") or 0)
+            rows = _query("SELECT * FROM vt_evaluar_alerta(%s, %s)", [tipo, umbral])
+            total = rows[0]["total"] if rows else 0
+            valor = rows[0]["valor"] if rows else 0
+            if total and total > 0:
+                resultado.append({
+                    **alerta,
+                    "vinos_encontrados": int(total),
+                    "valor_encontrado": round(float(valor or 0), 2),
+                })
+        except Exception:
+            continue
+    _live_cache[cache_key] = {"ts": now, "val": resultado}
+    return resultado
+
+
 def _registrar_disparo(id_alerta: int, nombre: str, tipo: str,
                        umbral: float, valor: float, vinos: int):
     try:
+        _asegurar_rutinas_alertas()
         rows = _query("SELECT COALESCE(MAX(id_disparo), 0) + 1 as nxt FROM alertas_disparadas")
         nxt = rows[0]["nxt"] if rows else 1
         _ejecutar(
-            "INSERT INTO alertas_disparadas "
-            "(id_disparo, id_alerta, nombre_alerta, tipo, umbral, valor_encontrado, vinos_encontrados, disparado_en) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())",
+            "CALL vt_insert_disparo_alerta(%s, %s, %s, %s, %s, %s, %s)",
             [nxt, id_alerta, nombre, tipo, umbral, round(valor, 2), vinos]
         )
     except Exception:
@@ -252,19 +283,10 @@ def _registrar_disparo(id_alerta: int, nombre: str, tipo: str,
 
 def get_disparos(limite: int = 100, id_alerta: int = 0) -> list:
     try:
-        if id_alerta:
-            return _query(
-                "SELECT id_disparo, id_alerta, nombre_alerta, tipo, umbral, "
-                "valor_encontrado, vinos_encontrados, disparado_en "
-                "FROM alertas_disparadas WHERE id_alerta=%s "
-                "ORDER BY disparado_en DESC LIMIT %s",
-                [id_alerta, limite]
-            )
+        _asegurar_rutinas_alertas()
         return _query(
-            "SELECT id_disparo, id_alerta, nombre_alerta, tipo, umbral, "
-            "valor_encontrado, vinos_encontrados, disparado_en "
-            "FROM alertas_disparadas ORDER BY disparado_en DESC LIMIT %s",
-            [limite]
+            "SELECT * FROM vt_disparos(%s, %s)",
+            [id_alerta or 0, limite]
         )
     except Exception:
         return []
@@ -273,12 +295,9 @@ def get_disparos(limite: int = 100, id_alerta: int = 0) -> list:
 def contar_disparos_recientes(horas: int = 24) -> int:
     """Cuenta alertas disparadas en las últimas N horas."""
     try:
-        rows = _query(
-            "SELECT COUNT(*) as c FROM alertas_disparadas "
-            "WHERE disparado_en >= NOW() - INTERVAL '%s' HOUR",
-            [horas]
-        )
-        return rows[0]["c"] if rows else 0
+        _asegurar_rutinas_alertas()
+        rows = _query("SELECT total FROM vt_count_disparos_recientes(%s)", [horas])
+        return rows[0]["total"] if rows else 0
     except Exception:
         return 0
 
@@ -290,10 +309,12 @@ def get_resumen_alertas(usuario: str = "") -> dict:
         total = len(alertas)
         activas = sum(1 for a in alertas if a.get("activa"))
         recientes = contar_disparos_recientes(24)
+        en_vivo = len(get_alertas_en_vivo(usuario))
         return {
             "total": total,
             "activas": activas,
             "disparadas_hoy": recientes,
+            "en_vivo": en_vivo,
         }
     except Exception:
-        return {"total": 0, "activas": 0, "disparadas_hoy": 0}
+        return {"total": 0, "activas": 0, "disparadas_hoy": 0, "en_vivo": 0}

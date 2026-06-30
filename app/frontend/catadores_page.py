@@ -6,7 +6,7 @@ comparativa entre catadores, distribución de puntuaciones por catador.
 """
 
 from nicegui import ui
-from app.backend import auth
+from app.backend import auth, crud
 from app.frontend.layout import build_layout
 import plotly.graph_objects as go
 
@@ -42,25 +42,7 @@ def catadores_page():
 
         # ── Cargar catadores disponibles ──────────────────────────────
         try:
-            conn = _db(); cur = conn.cursor()
-            cur.execute("""
-                SELECT dc.taster_name, COUNT(*) as total,
-                       AVG(fr.points) as avg_pts,
-                       MIN(fr.points) as min_pts,
-                       MAX(fr.points) as max_pts,
-                       AVG(fr.price)  as avg_price,
-                       COUNT(DISTINCT fr.id_variedad) as variedades,
-                       COUNT(DISTINCT fr.id_pais)     as paises
-                FROM fact_reviews fr
-                JOIN dim_catador dc ON fr.id_catador = dc.id_catador
-                WHERE dc.taster_name IS NOT NULL AND fr.points IS NOT NULL
-                GROUP BY dc.taster_name
-                HAVING COUNT(*) >= 10
-                ORDER BY total DESC
-            """)
-            cols = [d[0] for d in cur.description]
-            catadores_data = [dict(zip(cols, r)) for r in cur.fetchall()]
-            cur.close()
+            catadores_data = crud.catadores_resumen()
         except Exception as ex:
             ui.notify(f"Error cargando catadores: {ex}", type="negative")
             catadores_data = []
@@ -175,16 +157,9 @@ def catadores_page():
             ui.html('<div style="font-size:14px;font-weight:600;color:#1A2535;margin-bottom:14px;">Distribución de puntuaciones por catador (Top 10)</div>')
             try:
                 top10 = catadores_data[:10]
-                conn = _db(); cur = conn.cursor()
                 fig3 = go.Figure()
                 for i, c in enumerate(top10):
-                    cur.execute("""
-                        SELECT fr.points FROM fact_reviews fr
-                        JOIN dim_catador dc ON fr.id_catador = dc.id_catador
-                        WHERE dc.taster_name = %s AND fr.points IS NOT NULL
-                        LIMIT 3000
-                    """, [c["taster_name"]])
-                    pts = [r[0] for r in cur.fetchall()]
+                    pts = crud.catador_points(c["taster_name"])
                     if pts:
                         nombre_corto = c["taster_name"].split()[-1]
                         fig3.add_trace(go.Box(
@@ -194,7 +169,6 @@ def catadores_page():
                             boxmean="sd",
                             hovertemplate=f"<b>{c['taster_name']}</b><br>%{{y}} pts<extra></extra>",
                         ))
-                cur.close()
                 fig3.update_layout(
                     plot_bgcolor="white", paper_bgcolor="white",
                     margin=dict(t=10,b=40,l=50,r=20), height=320,

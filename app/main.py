@@ -17,6 +17,7 @@ from app.frontend.pages import (
     dashboard_page,
     exportaciones_page,
     login_page,
+    perfil_page,
     pipeline_page,
     reportes_page,
     top_vinos_page,
@@ -95,6 +96,11 @@ def pagina_top_vinos():
 @ui.page("/catadores")
 def pagina_catadores():
     catadores_page()
+
+
+@ui.page("/perfil")
+def pagina_perfil():
+    perfil_page()
 
 
 def main() -> None:

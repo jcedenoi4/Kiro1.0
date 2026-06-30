@@ -53,6 +53,19 @@ def _ejecutar(sql: str, params=None):
         conn.close()
 
 
+def _asegurar_rutinas_reportes():
+    try:
+        conn = _conectar()
+        cur = conn.cursor()
+        from app.backend.monetdb_routines import REPORT_ROUTINES
+        for sql in REPORT_ROUTINES:
+            cur.execute(sql)
+        cur.close()
+        conn.close()
+    except Exception:
+        pass
+
+
 # ── Tabla de historial ────────────────────────────────────────────
 
 def crear_tabla_reportes():
@@ -86,12 +99,11 @@ def crear_tabla_reportes():
 def registrar_reporte(tipo: str, titulo: str, formato: str, filtros: str,
                       registros: int, usuario: str, nombre_archivo: str):
     try:
+        _asegurar_rutinas_reportes()
         rows = _query("SELECT COALESCE(MAX(id_reporte), 0) + 1 as nxt FROM reportes_generados")
         nxt = rows[0]["nxt"] if rows else 1
         _ejecutar(
-            "INSERT INTO reportes_generados "
-            "(id_reporte, tipo, titulo, formato, filtros, registros, usuario, nombre_archivo, generado_en) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,NOW())",
+            "CALL vt_insert_reporte(%s,%s,%s,%s,%s,%s,%s,%s)",
             [nxt, tipo, titulo, formato, filtros[:1000], registros, usuario, nombre_archivo]
         )
     except Exception as e:
@@ -100,10 +112,9 @@ def registrar_reporte(tipo: str, titulo: str, formato: str, filtros: str,
 
 def get_historial_reportes(limite: int = 100) -> list:
     try:
+        _asegurar_rutinas_reportes()
         return _query(
-            "SELECT id_reporte, tipo, titulo, formato, filtros, registros, "
-            "usuario, nombre_archivo, generado_en "
-            "FROM reportes_generados ORDER BY generado_en DESC LIMIT %s",
+            "SELECT * FROM vt_historial_reportes(%s)",
             [limite]
         )
     except Exception:
@@ -113,134 +124,35 @@ def get_historial_reportes(limite: int = 100) -> list:
 # ── Consultas analíticas por tipo de reporte ─────────────────────
 
 def _datos_resumen_ejecutivo(filtros: dict) -> list:
-    return _query("""
-        SELECT
-            dp.country                      AS pais,
-            COUNT(*)                        AS total_resenas,
-            ROUND(AVG(fr.points), 2)        AS puntuacion_promedio,
-            ROUND(AVG(fr.price), 2)         AS precio_promedio,
-            COUNT(DISTINCT fr.id_vino)      AS vinos_unicos,
-            COUNT(DISTINCT fr.id_bodega)    AS bodegas
-        FROM fact_reviews fr
-        LEFT JOIN dim_pais dp ON fr.id_pais = dp.id_pais
-        GROUP BY dp.country
-        ORDER BY total_resenas DESC
-        LIMIT 20
-    """)
+    _asegurar_rutinas_reportes()
+    return _query("SELECT * FROM vt_reporte_resumen_ejecutivo()")
 
 
 def _datos_analisis_region(filtros: dict) -> list:
+    _asegurar_rutinas_reportes()
     pais = filtros.get("pais", "")
-    if pais:
-        return _query("""
-            SELECT
-                dp.country                      AS pais,
-                dr.region_1                     AS region,
-                COUNT(*)                        AS total_resenas,
-                ROUND(AVG(fr.points), 2)        AS puntuacion_promedio,
-                ROUND(AVG(fr.price), 2)         AS precio_promedio,
-                COUNT(DISTINCT fr.id_bodega)    AS bodegas
-            FROM fact_reviews fr
-            LEFT JOIN dim_pais   dp ON fr.id_pais   = dp.id_pais
-            LEFT JOIN dim_region dr ON fr.id_region = dr.id_region
-            WHERE UPPER(dp.country) LIKE %s
-            GROUP BY dp.country, dr.region_1
-            ORDER BY total_resenas DESC
-            LIMIT 30
-        """, [f"%{pais.upper()}%"])
-    return _query("""
-        SELECT
-            dp.country                      AS pais,
-            dr.region_1                     AS region,
-            COUNT(*)                        AS total_resenas,
-            ROUND(AVG(fr.points), 2)        AS puntuacion_promedio,
-            ROUND(AVG(fr.price), 2)         AS precio_promedio,
-            COUNT(DISTINCT fr.id_bodega)    AS bodegas
-        FROM fact_reviews fr
-        LEFT JOIN dim_pais   dp ON fr.id_pais   = dp.id_pais
-        LEFT JOIN dim_region dr ON fr.id_region = dr.id_region
-        GROUP BY dp.country, dr.region_1
-        ORDER BY total_resenas DESC
-        LIMIT 30
-    """)
+    return _query("SELECT * FROM vt_reporte_analisis_region(%s)", [f"%{pais.upper()}%" if pais else ""])
 
 
 def _datos_analisis_bodega(filtros: dict) -> list:
-    return _query("""
-        SELECT
-            db.winery                       AS bodega,
-            dp.country                      AS pais,
-            COUNT(*)                        AS total_resenas,
-            ROUND(AVG(fr.points), 2)        AS puntuacion_promedio,
-            ROUND(AVG(fr.price), 2)         AS precio_promedio,
-            MAX(fr.points)                  AS puntuacion_maxima
-        FROM fact_reviews fr
-        LEFT JOIN dim_bodega db ON fr.id_bodega = db.id_bodega
-        LEFT JOIN dim_pais   dp ON fr.id_pais   = dp.id_pais
-        GROUP BY db.winery, dp.country
-        ORDER BY puntuacion_promedio DESC
-        LIMIT 30
-    """)
+    _asegurar_rutinas_reportes()
+    return _query("SELECT * FROM vt_reporte_analisis_bodega()")
 
 
 def _datos_price_quality(filtros: dict) -> list:
-    return _query("""
-        SELECT
-            dv.title                        AS vino,
-            db.winery                       AS bodega,
-            dp.country                      AS pais,
-            dvar.variety                    AS variedad,
-            fr.points                       AS puntuacion,
-            fr.price                        AS precio,
-            ROUND(CAST(fr.points AS DOUBLE) / NULLIF(fr.price, 0), 3) AS ratio_calidad_precio
-        FROM fact_reviews fr
-        LEFT JOIN dim_vino     dv   ON fr.id_vino     = dv.id_vino
-        LEFT JOIN dim_bodega   db   ON fr.id_bodega   = db.id_bodega
-        LEFT JOIN dim_pais     dp   ON fr.id_pais     = dp.id_pais
-        LEFT JOIN dim_variedad dvar ON fr.id_variedad = dvar.id_variedad
-        WHERE fr.price IS NOT NULL AND fr.price > 0 AND fr.points >= 90
-        ORDER BY ratio_calidad_precio DESC
-        LIMIT 50
-    """)
+    _asegurar_rutinas_reportes()
+    return _query("SELECT * FROM vt_reporte_price_quality()")
 
 
 def _datos_top_vinos(filtros: dict) -> list:
+    _asegurar_rutinas_reportes()
     min_pts = filtros.get("min_puntos", 90)
-    return _query("""
-        SELECT
-            dv.title                    AS vino,
-            db.winery                   AS bodega,
-            dp.country                  AS pais,
-            dvar.variety                AS variedad,
-            fr.points                   AS puntuacion,
-            fr.price                    AS precio
-        FROM fact_reviews fr
-        LEFT JOIN dim_vino     dv   ON fr.id_vino     = dv.id_vino
-        LEFT JOIN dim_bodega   db   ON fr.id_bodega   = db.id_bodega
-        LEFT JOIN dim_pais     dp   ON fr.id_pais     = dp.id_pais
-        LEFT JOIN dim_variedad dvar ON fr.id_variedad = dvar.id_variedad
-        WHERE fr.points >= %s
-        ORDER BY fr.points DESC
-        LIMIT 50
-    """, [min_pts])
+    return _query("SELECT * FROM vt_reporte_top_vinos(%s)", [min_pts])
 
 
 def _datos_variedad(filtros: dict) -> list:
-    return _query("""
-        SELECT
-            dvar.variety                    AS variedad,
-            COUNT(*)                        AS total_resenas,
-            ROUND(AVG(fr.points), 2)        AS puntuacion_promedio,
-            ROUND(AVG(fr.price), 2)         AS precio_promedio,
-            COUNT(DISTINCT fr.id_pais)      AS paises,
-            COUNT(DISTINCT fr.id_bodega)    AS bodegas
-        FROM fact_reviews fr
-        LEFT JOIN dim_variedad dvar ON fr.id_variedad = dvar.id_variedad
-        WHERE dvar.variety IS NOT NULL
-        GROUP BY dvar.variety
-        ORDER BY total_resenas DESC
-        LIMIT 30
-    """)
+    _asegurar_rutinas_reportes()
+    return _query("SELECT * FROM vt_reporte_variedad()")
 
 
 _CONSULTAS = {

@@ -64,6 +64,19 @@ def _ejecutar(sql: str, params=None):
         conn.close()
 
 
+def _asegurar_rutinas_auth():
+    try:
+        conn = _conectar()
+        cur = conn.cursor()
+        from app.backend.monetdb_routines import AUTH_ROUTINES
+        for sql in AUTH_ROUTINES:
+            cur.execute(sql)
+        cur.close()
+        conn.close()
+    except Exception:
+        pass
+
+
 def crear_tablas_auth():
     """Crea las tablas usuarios y sesiones si no existen."""
     try:
@@ -118,13 +131,13 @@ def crear_tablas_auth():
 def _registrar_intento(username: str, exitoso: bool, ip: str = ""):
     """Registra un intento de login en la tabla sesiones."""
     try:
+        _asegurar_rutinas_auth()
         rows = _query("SELECT COALESCE(MAX(id_sesion), 0) + 1 as next_id FROM sesiones")
         next_id = rows[0]["next_id"] if rows else 1
-        usuario_row = _query("SELECT id_usuario FROM usuarios WHERE username = %s", [username])
+        usuario_row = _query("SELECT id_usuario FROM vt_auth_user(%s)", [username])
         id_usuario = usuario_row[0]["id_usuario"] if usuario_row else -1
         _ejecutar(
-            "INSERT INTO sesiones (id_sesion, id_usuario, username, ip_address, exitoso, creado_en) "
-            "VALUES (%s, %s, %s, %s, %s, NOW())",
+            "CALL vt_registrar_sesion(%s, %s, %s, %s, %s)",
             [next_id, id_usuario, username, ip or "", exitoso]
         )
     except Exception:
@@ -142,9 +155,9 @@ def login(usuario: str, password: str, ip: str = "") -> bool:
     """Valida credenciales contra MonetDB (con fallback hardcodeado)."""
     # Intentar contra BD
     try:
+        _asegurar_rutinas_auth()
         rows = _query(
-            "SELECT id_usuario, username, password_hash, nombre, rol, activo "
-            "FROM usuarios WHERE username = %s AND activo = TRUE",
+            "SELECT * FROM vt_auth_user(%s)",
             [usuario]
         )
         if rows:
@@ -243,25 +256,25 @@ def id_usuario_actual() -> int:
 # ── CRUD de usuarios ──────────────────────────────────────────────
 
 def get_usuarios() -> list:
+    _asegurar_rutinas_auth()
     return _query(
-        "SELECT id_usuario, username, nombre, email, rol, activo, creado_en "
-        "FROM usuarios ORDER BY id_usuario"
+        "SELECT * FROM vt_usuarios()"
     )
 
 
 def crear_usuario(username: str, password: str, nombre: str, email: str, rol: str) -> tuple[bool, str]:
     """Crea un usuario. Retorna (ok, mensaje)."""
+    _asegurar_rutinas_auth()
     # Validar username único
-    existe = _query("SELECT COUNT(*) as c FROM usuarios WHERE username = %s", [username])
-    if existe and existe[0]["c"] > 0:
+    existe = _query("SELECT total FROM vt_usuario_existe(%s)", [username])
+    if existe and existe[0]["total"] > 0:
         return False, f"El username '{username}' ya existe."
     try:
         rows = _query("SELECT COALESCE(MAX(id_usuario), 0) + 1 as next_id FROM usuarios")
         next_id = rows[0]["next_id"] if rows else 1
         _ejecutar(
-            "INSERT INTO usuarios (id_usuario, username, password_hash, nombre, email, rol, activo, creado_en) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())",
-            [next_id, username, _hash_password(password), nombre, email, rol, True]
+            "CALL vt_insert_usuario(%s, %s, %s, %s, %s, %s)",
+            [next_id, username, _hash_password(password), nombre, email, rol]
         )
         return True, "Usuario creado correctamente."
     except Exception as e:
@@ -269,16 +282,17 @@ def crear_usuario(username: str, password: str, nombre: str, email: str, rol: st
 
 
 def editar_usuario(id_usuario: int, nombre: str, email: str, rol: str, nueva_password: str = "") -> tuple[bool, str]:
+    _asegurar_rutinas_auth()
     try:
         if nueva_password:
             _ejecutar(
-                "UPDATE usuarios SET nombre=%s, email=%s, rol=%s, password_hash=%s WHERE id_usuario=%s",
-                [nombre, email, rol, _hash_password(nueva_password), id_usuario]
+                "CALL vt_update_usuario_password(%s, %s, %s, %s, %s)",
+                [id_usuario, nombre, email, rol, _hash_password(nueva_password)]
             )
         else:
             _ejecutar(
-                "UPDATE usuarios SET nombre=%s, email=%s, rol=%s WHERE id_usuario=%s",
-                [nombre, email, rol, id_usuario]
+                "CALL vt_update_usuario(%s, %s, %s, %s)",
+                [id_usuario, nombre, email, rol]
             )
         return True, "Usuario actualizado."
     except Exception as e:
@@ -286,44 +300,47 @@ def editar_usuario(id_usuario: int, nombre: str, email: str, rol: str, nueva_pas
 
 
 def desactivar_usuario(id_usuario: int) -> tuple[bool, str]:
+    _asegurar_rutinas_auth()
     # Proteger: no desactivar el último admin activo
-    admins = _query("SELECT COUNT(*) as c FROM usuarios WHERE rol='Admin' AND activo=TRUE")
-    if admins and admins[0]["c"] <= 1:
-        row = _query("SELECT rol FROM usuarios WHERE id_usuario=%s", [id_usuario])
+    admins = _query("SELECT total FROM vt_admins_activos()")
+    if admins and admins[0]["total"] <= 1:
+        row = _query("SELECT rol FROM vt_usuario_rol(%s)", [id_usuario])
         if row and row[0]["rol"] == "Admin":
             return False, "No se puede desactivar el último administrador activo."
     try:
-        _ejecutar("UPDATE usuarios SET activo=FALSE WHERE id_usuario=%s", [id_usuario])
+        _ejecutar("CALL vt_set_usuario_activo(%s, %s)", [id_usuario, False])
         return True, "Usuario desactivado."
     except Exception as e:
         return False, str(e)
 
 
 def activar_usuario(id_usuario: int) -> tuple[bool, str]:
+    _asegurar_rutinas_auth()
     try:
-        _ejecutar("UPDATE usuarios SET activo=TRUE WHERE id_usuario=%s", [id_usuario])
+        _ejecutar("CALL vt_set_usuario_activo(%s, %s)", [id_usuario, True])
         return True, "Usuario activado."
     except Exception as e:
         return False, str(e)
 
 
 def eliminar_usuario(id_usuario: int) -> tuple[bool, str]:
+    _asegurar_rutinas_auth()
     # Proteger: no eliminar el último admin
-    admins = _query("SELECT COUNT(*) as c FROM usuarios WHERE rol='Admin' AND activo=TRUE")
-    if admins and admins[0]["c"] <= 1:
-        row = _query("SELECT rol FROM usuarios WHERE id_usuario=%s", [id_usuario])
+    admins = _query("SELECT total FROM vt_admins_activos()")
+    if admins and admins[0]["total"] <= 1:
+        row = _query("SELECT rol FROM vt_usuario_rol(%s)", [id_usuario])
         if row and row[0]["rol"] == "Admin":
             return False, "No se puede eliminar el último administrador."
     try:
-        _ejecutar("DELETE FROM usuarios WHERE id_usuario=%s", [id_usuario])
+        _ejecutar("CALL vt_delete_usuario(%s)", [id_usuario])
         return True, "Usuario eliminado."
     except Exception as e:
         return False, str(e)
 
 
 def get_sesiones(limite: int = 100) -> list:
+    _asegurar_rutinas_auth()
     return _query(
-        "SELECT id_sesion, username, ip_address, exitoso, creado_en "
-        "FROM sesiones ORDER BY creado_en DESC LIMIT %s",
+        "SELECT * FROM vt_sesiones(%s)",
         [limite]
     )

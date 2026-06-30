@@ -10,6 +10,7 @@ from .exportaciones_page import exportaciones_page
 from .login_page import login_page
 from .pipeline_page import pipeline_page
 from .reportes_page import reportes_page
+from .perfil_page import perfil_page
 from .top_vinos_page import top_vinos_page
 from .usuarios_page import usuarios_page
 

@@ -4,6 +4,7 @@ frontend/dashboard_page.py
 
 from nicegui import ui
 from app.backend import auth, crud
+from app.backend import alertas as alrt
 from app.frontend.layout import build_layout
 import plotly.graph_objects as go
 
@@ -108,6 +109,30 @@ def dashboard_page():
         cargar_kpis()
         ui.timer(60, cargar_kpis)
 
+        try:
+            alertas_vivas = alrt.get_alertas_en_vivo("" if auth.es_admin() else auth.usuario_actual())
+        except Exception:
+            alertas_vivas = []
+        if alertas_vivas:
+            with ui.element("div").style(CARD_STYLE + "margin-bottom:20px;border-left:4px solid #C0392B;"):
+                ui.html(
+                    '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">'
+                    '<div style="font-size:14px;font-weight:700;color:#1A2535;">Alertas activas ahora</div>'
+                    '<a href="/alertas" style="font-size:12px;color:#C0392B;font-weight:700;text-decoration:none;">Ver alertas</a>'
+                    '</div>'
+                )
+                with ui.element("div").style("display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;"):
+                    for alerta in alertas_vivas[:4]:
+                        ui.html(
+                            f'<div style="background:#FDEEEE;border:1px solid #F0BBBB;border-radius:8px;'
+                            f'padding:10px 12px;">'
+                            f'<div style="font-size:13px;font-weight:700;color:#1A2535;">{alerta["nombre"]}</div>'
+                            f'<div style="font-size:12px;color:#5A6A80;">'
+                            f'{alerta["vinos_encontrados"]:,} vinos encontrados | '
+                            f'valor: {alerta["valor_encontrado"]:.2f}</div>'
+                            f'</div>'
+                        )
+
         # Row 1
         with ui.element("div").style("display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:20px;width:100%;"):
 
@@ -116,14 +141,7 @@ def dashboard_page():
                     "font-size:14px;font-weight:600;color:#1A2535;margin-bottom:16px;display:block;"
                 )
                 try:
-                    conn = _db(); cur = conn.cursor()
-                    cur.execute("""
-                        SELECT dp.rango, COUNT(*) as total
-                        FROM fact_reviews fr
-                        JOIN dim_puntos dp ON fr.id_puntos = dp.id_puntos
-                        GROUP BY dp.rango, dp.id_puntos ORDER BY dp.id_puntos
-                    """)
-                    filas = cur.fetchall(); cur.close()
+                    filas = crud.dashboard_puntos()
                     fig = go.Figure(go.Bar(
                         x=[f[0] for f in filas], y=[f[1] for f in filas],
                         marker_color=PALETTE_BLUE[:len(filas)], marker_line_width=0,
@@ -143,14 +161,7 @@ def dashboard_page():
                     "font-size:14px;font-weight:600;color:#1A2535;margin-bottom:16px;display:block;"
                 )
                 try:
-                    conn = _db(); cur = conn.cursor()
-                    cur.execute("""
-                        SELECT dp.rango, COUNT(*) as total
-                        FROM fact_reviews fr
-                        JOIN dim_precio dp ON fr.id_precio = dp.id_precio
-                        GROUP BY dp.rango, dp.id_precio ORDER BY dp.id_precio
-                    """)
-                    filas = cur.fetchall(); cur.close()
+                    filas = crud.dashboard_precio()
                     fig2 = go.Figure()
                     fig2.add_trace(go.Scatter(
                         x=[f[0] for f in filas], y=[f[1] for f in filas],
@@ -175,14 +186,7 @@ def dashboard_page():
                     "font-size:14px;font-weight:600;color:#1A2535;margin-bottom:16px;display:block;"
                 )
                 try:
-                    conn = _db(); cur = conn.cursor()
-                    cur.execute("""
-                        SELECT dp.country, COUNT(*) as total
-                        FROM fact_reviews fr
-                        JOIN dim_pais dp ON fr.id_pais = dp.id_pais
-                        GROUP BY dp.country ORDER BY total DESC LIMIT 10
-                    """)
-                    filas = cur.fetchall(); cur.close()
+                    filas = crud.dashboard_paises()
                     pais_list  = [f[0] for f in reversed(filas)]
                     count_list = [f[1] for f in reversed(filas)]
                     fig3 = go.Figure(go.Bar(
@@ -207,15 +211,7 @@ def dashboard_page():
                     "font-size:14px;font-weight:600;color:#1A2535;margin-bottom:16px;display:block;"
                 )
                 try:
-                    conn = _db(); cur = conn.cursor()
-                    cur.execute("""
-                        SELECT dv.variety, COUNT(*) as total
-                        FROM fact_reviews fr
-                        JOIN dim_variedad dv ON fr.id_variedad = dv.id_variedad
-                        WHERE dv.variety IS NOT NULL
-                        GROUP BY dv.variety ORDER BY total DESC LIMIT 15
-                    """)
-                    filas = cur.fetchall(); cur.close()
+                    filas = crud.dashboard_variedades()
                     labels = [f[0] for f in filas]
                     values = [f[1] for f in filas]
                     fig4 = go.Figure(go.Treemap(

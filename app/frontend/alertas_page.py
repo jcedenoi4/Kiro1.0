@@ -2,7 +2,7 @@
 frontend/alertas_page.py
 --------------------------
 UC-12 — Configurar Alertas Personalizadas
-/alertas — CRUD de alertas, historial de disparos, evaluación manual.
+/alertas — CRUD de alertas, estado en vivo e historial de disparos.
 """
 
 from nicegui import ui
@@ -67,7 +67,7 @@ def alertas_page():
             datos = [
                 ("Total alertas",      res["total"],          "#1E3A5F", "#D6EEF8"),
                 ("Activas",            res["activas"],         "#2E7D62", "#D4EDDF"),
-                ("Disparadas hoy",     res["disparadas_hoy"], "#C0392B", "#FDEEEE"),
+                ("En vivo ahora",      res.get("en_vivo", 0), "#C0392B", "#FDEEEE"),
             ]
             with resumen_cont:
                 for etq, val, color, bg in datos:
@@ -159,6 +159,7 @@ def alertas_page():
                             inp_nombre.set_value("")
                             _render_resumen()
                             _cargar_alertas()
+                            _cargar_alertas_en_vivo()
                         else:
                             msg_form.set_content(
                                 f'<div style="background:#FDEEEE;color:#A93030;border:1px solid #F0BBBB;'
@@ -171,61 +172,19 @@ def alertas_page():
                         "width:100%;margin-top:4px;"
                     ).on_click(crear_alerta)
 
-                # ── Evaluación manual ─────────────────────────────
+                # ── Estado automático ─────────────────────────────
                 ui.html('<hr style="border:none;border-top:1px solid #DDE3EC;margin:16px 0;">')
                 ui.html(
                     '<div style="font-size:13px;font-weight:600;color:#1A2535;margin-bottom:8px;">'
-                    'Evaluar alertas ahora</div>'
+                    'Evaluación automática</div>'
                     '<div style="font-size:12px;color:#8FA0B5;margin-bottom:12px;">'
-                    'Ejecuta la evaluación sobre los datos actuales en MonetDB</div>'
+                    'Las condiciones se revisan al abrir esta página y se refrescan solas.</div>'
                 )
-                eval_msg = ui.html("")
-                eval_log_cont = ui.element("div")
-
-                def evaluar_ahora():
-                    eval_msg.set_content(
-                        '<div style="color:#1E3A5F;font-size:13px;">Evaluando alertas...</div>'
-                    )
-                    eval_log_cont.clear()
-                    logs = []
-
-                    def log_fn(msg):
-                        logs.append(msg)
-
-                    disparadas = alrt.evaluar_alertas(log_fn)
-
-                    with eval_log_cont:
-                        if logs:
-                            log_html = "".join(
-                                f'<div style="font-size:12px;color:#5A6A80;padding:2px 0;">{l}</div>'
-                                for l in logs
-                            )
-                            ui.html(
-                                f'<div style="background:#F7F9FC;border:1px solid #DDE3EC;'
-                                f'border-radius:6px;padding:10px 14px;margin-top:8px;">'
-                                f'{log_html}</div>'
-                            )
-
-                    if disparadas > 0:
-                        eval_msg.set_content(
-                            f'<div style="background:#E8F5EF;color:#1A6B3A;border:1px solid #B8DEC9;'
-                            f'border-radius:8px;padding:8px 12px;font-size:13px;font-weight:500;">'
-                            f'{disparadas} alerta(s) disparada(s) con datos actuales.</div>'
-                        )
-                    else:
-                        eval_msg.set_content(
-                            '<div style="background:#F7F9FC;color:#5A6A80;border:1px solid #DDE3EC;'
-                            'border-radius:8px;padding:8px 12px;font-size:13px;">'
-                            'Ninguna condición cumplida con los datos actuales.</div>'
-                        )
-
-                    _render_resumen()
-                    _cargar_disparos()
-
-                ui.button("Evaluar ahora").props("no-caps").style(
-                    "background:#2E7D62;color:white;border-radius:8px;"
-                    "font-size:13px;font-weight:600;padding:10px 20px;width:100%;"
-                ).on_click(evaluar_ahora)
+                ui.html(
+                    '<div style="background:#F7F9FC;color:#5A6A80;border:1px solid #DDE3EC;'
+                    'border-radius:8px;padding:8px 12px;font-size:13px;">'
+                    'Modo automático activo. No necesitas presionar evaluar.</div>'
+                )
 
             # ── Lista de alertas configuradas ─────────────────────
             with ui.element("div").style(CARD):
@@ -290,6 +249,7 @@ def alertas_page():
                                         alrt.toggle_alerta(id_, not act)
                                         _cargar_alertas()
                                         _render_resumen()
+                                        _cargar_alertas_en_vivo()
 
                                     ui.button(
                                         "Desactivar" if activa else "Activar"
@@ -302,12 +262,55 @@ def alertas_page():
                                         alrt.eliminar_alerta(id_)
                                         _cargar_alertas()
                                         _render_resumen()
+                                        _cargar_alertas_en_vivo()
 
                                     ui.button("Eliminar").props("no-caps flat dense").style(
                                         "color:#C0392B;font-size:12px;padding:4px 10px;"
                                     ).on_click(_eliminar)
 
                 _cargar_alertas()
+
+        # ── Alertas activas en vivo ───────────────────────────────
+        with ui.element("div").style(CARD + "margin-bottom:20px;"):
+            ui.html(
+                '<div style="font-size:15px;font-weight:600;color:#1A2535;margin-bottom:6px;">'
+                'Alertas activas ahora</div>'
+                '<div style="font-size:12px;color:#8FA0B5;margin-bottom:16px;">'
+                'Condiciones que se cumplen con los datos actuales. Se actualiza automáticamente.</div>'
+            )
+            vivo_cont = ui.element("div")
+
+            def _cargar_alertas_en_vivo():
+                vivo_cont.clear()
+                actuales = alrt.get_alertas_en_vivo(usuario if not es_admin else "")
+                with vivo_cont:
+                    if not actuales:
+                        ui.html(
+                            '<div style="color:#8FA0B5;font-size:13px;padding:16px 0;">'
+                            'No hay alertas activas en este momento.</div>'
+                        )
+                        _render_resumen()
+                        return
+
+                    for a in actuales:
+                        tipo = a.get("tipo", "precio_menor")
+                        color, bg = _COLORES_TIPO.get(tipo, ("#1E3A5F", "#D6EEF8"))
+                        tipo_etq = _ETIQUETAS_TIPO.get(tipo, tipo)
+                        ui.html(
+                            f'<div style="display:flex;justify-content:space-between;align-items:center;'
+                            f'background:{bg};border:1px solid #DDE3EC;border-radius:8px;'
+                            f'padding:12px 14px;margin-bottom:8px;">'
+                            f'<div>'
+                            f'<div style="font-size:13px;font-weight:700;color:#1A2535;">{a["nombre"]}</div>'
+                            f'<div style="font-size:12px;color:#5A6A80;">{tipo_etq} | '
+                            f'Valor encontrado: {a["valor_encontrado"]:.2f}</div>'
+                            f'</div>'
+                            f'<div style="font-size:16px;font-weight:700;color:{color};">'
+                            f'{a["vinos_encontrados"]:,} vinos</div>'
+                            f'</div>'
+                        )
+
+                _render_resumen()
 
         # ── Historial de alertas disparadas ───────────────────────
         with ui.element("div").style(CARD):
@@ -326,7 +329,7 @@ def alertas_page():
                         ui.html(
                             '<div style="color:#8FA0B5;font-size:13px;padding:16px 0;">'
                             'No hay alertas disparadas aún. '
-                            'Ejecuta el pipeline o usa "Evaluar ahora" para evaluarlas.</div>'
+                            'El historial se llenará cuando el pipeline registre disparos.</div>'
                         )
                         return
 
@@ -365,3 +368,5 @@ def alertas_page():
                                 )
 
             _cargar_disparos()
+            _cargar_alertas_en_vivo()
+            ui.timer(60, _cargar_alertas_en_vivo)

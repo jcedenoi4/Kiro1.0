@@ -6,7 +6,7 @@ Analisis de Rendimiento — filtros globales + graficos interactivos
 from nicegui import ui
 from app.backend import auth, crud
 from app.frontend.layout import build_layout
-from collections import defaultdict, Counter
+from collections import Counter
 import plotly.graph_objects as go
 
 PALETTE = ["#1E3A5F", "#4A9EBF", "#2E7D62", "#8B6914", "#7B4F9E",
@@ -29,11 +29,6 @@ def _base_layout(height=340):
         hoverlabel=dict(bgcolor="black", bordercolor="black", font=dict(color="white", size=12)),
         legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(size=11)),
     )
-
-
-def _db():
-    return __import__("monetdb").conectar_rapido()
-
 
 def _chart_title(texto):
     return f'<div style="font-size:14px;font-weight:600;color:#1A2535;margin-bottom:16px;">{texto}</div>'
@@ -64,9 +59,7 @@ def analytics_page():
 
         def _opciones(tabla, id_col, val_col, limite=300):
             try:
-                conn = _db(); cur = conn.cursor()
-                cur.execute(f"SELECT {id_col}, {val_col} FROM {tabla} WHERE {val_col} IS NOT NULL ORDER BY {val_col} LIMIT {limite}")
-                rows = cur.fetchall(); cur.close()
+                rows = crud.get_opciones_dimension(tabla, id_col, val_col, limite)
                 return {str(r[1]): str(r[1]) for r in rows}
             except Exception:
                 return {}
@@ -138,102 +131,269 @@ def analytics_page():
             with ui.element("div").style(CARD):
                 ui.html(_chart_title("Heatmap: Puntuacion media pais x variedad")); cont_heatmap = ui.element("div").classes("w-full")
 
-        def _where():
-            conds, params = [], []
-            if filtros["pais"]:       conds.append("dp.country = %s");      params.append(filtros["pais"])
-            if filtros["variedad"]:   conds.append("dvar.variety = %s");    params.append(filtros["variedad"])
-            if filtros["catador"]:    conds.append("dc.taster_name = %s");  params.append(filtros["catador"])
-            if filtros["bodega"]:     conds.append("db.winery = %s");       params.append(filtros["bodega"])
-            if filtros["puntos_min"] is not None: conds.append("fr.points >= %s"); params.append(int(filtros["puntos_min"]))
-            if filtros["puntos_max"] is not None: conds.append("fr.points <= %s"); params.append(int(filtros["puntos_max"]))
-            if filtros["precio_min"] is not None: conds.append("fr.price >= %s");  params.append(float(filtros["precio_min"]))
-            if filtros["precio_max"] is not None: conds.append("fr.price <= %s");  params.append(float(filtros["precio_max"]))
-            return ("WHERE " + " AND ".join(conds)) if conds else "", params
+        chart_containers = [
+            cont_hist, cont_scatter, cont_precio, cont_pts_variedad,
+            cont_box_pais, cont_violin, cont_precio_pais, cont_pts_bodega,
+            cont_precio_catador, cont_provincias, cont_treemap, cont_heatmap,
+        ]
 
-        def _base_join():
-            return """
-                FROM fact_reviews fr
-                LEFT JOIN dim_pais dp ON fr.id_pais = dp.id_pais
-                LEFT JOIN dim_variedad dvar ON fr.id_variedad = dvar.id_variedad
-                LEFT JOIN dim_catador dc ON fr.id_catador = dc.id_catador
-                LEFT JOIN dim_bodega db ON fr.id_bodega = db.id_bodega
-                LEFT JOIN dim_provincia dprov ON fr.id_provincia = dprov.id_provincia
-                LEFT JOIN dim_puntos dpts ON fr.id_puntos = dpts.id_puntos
-                LEFT JOIN dim_precio dpr ON fr.id_precio = dpr.id_precio
-            """
+        def _mostrar_estado_graficos(texto: str):
+            html = f'<div style="color:#8FA0B5;font-size:13px;padding:12px;">{texto}</div>'
+            for cont in chart_containers:
+                cont.clear()
+                with cont:
+                    ui.html(html)
 
-        def _cond(where, extra):
-            return f"{where} AND {extra}" if where else f"WHERE {extra}"
+        def _renderizar_resumen_inicial():
+            try:
+                _mostrar_estado_graficos("Resumen inicial cargando...")
+
+                top_vinos = crud.top_vinos("", "", 90, "points", 10)
+                paises = crud.dashboard_paises()
+                precio = crud.dashboard_precio()
+                puntos = crud.dashboard_puntos()
+                variedades = crud.dashboard_variedades()
+                filtros_base = {
+                    "pais": None,
+                    "variedad": None,
+                    "catador": None,
+                    "bodega": None,
+                    "puntos_min": 80,
+                    "puntos_max": 100,
+                    "precio_min": 0,
+                    "precio_max": 5000,
+                }
+                precio_pais = crud.analytics_metric("avg_price_country", filtros_base)[:10]
+                pts_bodega = crud.analytics_metric("avg_points_winery", filtros_base)[:10]
+                precio_catador = crud.analytics_metric("avg_price_taster", filtros_base)[:10]
+                provincias = crud.analytics_metric("province_counts", filtros_base)[:10]
+                heatmap_raw = crud.analytics_metric("heatmap_country_variety", filtros_base)
+
+                cont_hist.clear()
+                with cont_hist:
+                    if top_vinos:
+                        filas = []
+                        for vino in top_vinos:
+                            filas.append({
+                                "vino": (vino.get("title") or "")[:70],
+                                "pais": vino.get("country") or "",
+                                "variedad": vino.get("variety") or "",
+                                "pts": vino.get("points"),
+                                "precio": f"${vino.get('price'):.0f}" if vino.get("price") else "",
+                            })
+                        ui.table(
+                            columns=[
+                                {"name": "vino", "label": "Vino", "field": "vino", "align": "left"},
+                                {"name": "pais", "label": "Pais", "field": "pais", "align": "left"},
+                                {"name": "variedad", "label": "Variedad", "field": "variedad", "align": "left"},
+                                {"name": "pts", "label": "Pts", "field": "pts", "align": "center"},
+                                {"name": "precio", "label": "Precio", "field": "precio", "align": "center"},
+                            ],
+                            rows=filas,
+                            row_key="vino",
+                        ).classes("w-full").props("flat dense")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_scatter.clear()
+                with cont_scatter:
+                    if paises:
+                        fig = go.Figure(go.Bar(
+                            x=[f[1] for f in reversed(paises)],
+                            y=[f[0] for f in reversed(paises)],
+                            orientation="h",
+                            marker_color="#1E3A5F",
+                        ))
+                        lay = _base_layout(height=340); lay["xaxis"]["title"] = "Resenas"; lay["margin"]["l"] = 120
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_precio.clear()
+                with cont_precio:
+                    if precio:
+                        fig = go.Figure(go.Scatter(
+                            x=[f[0] for f in precio], y=[f[1] for f in precio],
+                            mode="lines+markers", line=dict(color="#4A9EBF", width=2.5),
+                            marker=dict(size=7, color="#1E3A5F"), fill="tozeroy",
+                            fillcolor="rgba(74,158,191,0.08)",
+                        ))
+                        lay = _base_layout(); lay["xaxis"]["title"] = "Rango precio"; lay["yaxis"]["title"] = "Resenas"
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_pts_variedad.clear()
+                with cont_pts_variedad:
+                    if puntos:
+                        fig = go.Figure(go.Bar(
+                            x=[f[0] for f in puntos], y=[f[1] for f in puntos],
+                            marker_color=PALETTE[:len(puntos)],
+                        ))
+                        lay = _base_layout(); lay["xaxis"]["title"] = "Rango puntos"; lay["yaxis"]["title"] = "Resenas"
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_box_pais.clear()
+                with cont_box_pais:
+                    if paises:
+                        fig = go.Figure(go.Scatter(
+                            x=[f[0] for f in paises[:10]],
+                            y=[f[1] for f in paises[:10]],
+                            mode="lines+markers+text",
+                            line=dict(color="#2E7D62", width=2.5, shape="spline"),
+                            marker=dict(size=8, color="#1E3A5F"),
+                            text=[f"{f[1]:,}" for f in paises[:10]],
+                            textposition="top center",
+                        ))
+                        lay = _base_layout(); lay["xaxis"]["title"] = "Pais"; lay["yaxis"]["title"] = "Resenas"; lay["xaxis"]["tickangle"] = -25
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_violin.clear()
+                with cont_violin:
+                    if variedades:
+                        top_vars = variedades[:10]
+                        fig = go.Figure(go.Bar(
+                            x=[f[0] for f in top_vars],
+                            y=[f[1] for f in top_vars],
+                            marker_color=[PALETTE[i % len(PALETTE)] for i in range(len(top_vars))],
+                            text=[f"{f[1]:,}" for f in top_vars],
+                            textposition="outside",
+                        ))
+                        lay = _base_layout(height=360); lay["xaxis"]["title"] = "Variedad"; lay["yaxis"]["title"] = "Resenas"; lay["xaxis"]["tickangle"] = -30
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_precio_pais.clear()
+                with cont_precio_pais:
+                    if precio_pais:
+                        names = [r["label1"] for r in precio_pais]
+                        avgs = [round(float(r["value1"]), 1) for r in precio_pais]
+                        fig = go.Figure(go.Scatter(
+                            x=names, y=avgs, mode="lines+markers+text",
+                            line=dict(color="#2E7D62", width=2.5, shape="spline"),
+                            marker=dict(size=8, color=avgs, colorscale=[[0, "#a8d5c2"], [1, "#2E7D62"]]),
+                            text=[f"${v:.0f}" for v in avgs], textposition="top center",
+                        ))
+                        lay = _base_layout(); lay["yaxis"]["title"] = "USD prom"; lay["xaxis"]["tickangle"] = -25
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_pts_bodega.clear()
+                with cont_pts_bodega:
+                    if pts_bodega:
+                        names = [r["label1"] for r in pts_bodega]
+                        avgs = [round(float(r["value1"]), 2) for r in pts_bodega]
+                        totals = [r["total"] for r in pts_bodega]
+                        fig = go.Figure(go.Scatter(
+                            x=list(range(len(names))), y=avgs, mode="markers+text",
+                            marker=dict(size=[max(10, min(38, int(t)//30)) for t in totals], color=avgs, colorscale=[[0, "#a8d5c2"], [1, "#2E7D62"]]),
+                            text=[f"{v:.1f}" for v in avgs], textposition="top center",
+                            customdata=names, hovertemplate="<b>%{customdata}</b><br>%{y:.2f} pts<extra></extra>",
+                        ))
+                        lay = _base_layout(); lay["xaxis"]["tickvals"] = list(range(len(names))); lay["xaxis"]["ticktext"] = [n[:14] + "..." if len(n) > 14 else n for n in names]; lay["xaxis"]["tickangle"] = -30; lay["yaxis"]["title"] = "Pts prom"
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_precio_catador.clear()
+                with cont_precio_catador:
+                    if precio_catador:
+                        names = [r["label1"] for r in precio_catador]
+                        avgs = [round(float(r["value1"]), 1) for r in precio_catador]
+                        fig = go.Figure(go.Bar(
+                            x=names, y=avgs,
+                            marker_color="#8B6914",
+                            text=[f"${v:.0f}" for v in avgs],
+                            textposition="outside",
+                        ))
+                        lay = _base_layout(); lay["xaxis"]["tickangle"] = -25; lay["yaxis"]["title"] = "USD prom"
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_provincias.clear()
+                with cont_provincias:
+                    if provincias:
+                        fig = go.Figure(go.Scatter(
+                            x=[r["label1"] for r in provincias],
+                            y=[r["total"] for r in provincias],
+                            mode="lines+markers",
+                            line=dict(color="#7B4F9E", width=2.5, shape="spline"),
+                            marker=dict(size=8, color="#7B4F9E"),
+                            fill="tozeroy",
+                            fillcolor="rgba(123,79,158,0.07)",
+                        ))
+                        lay = _base_layout(); lay["xaxis"]["tickangle"] = -30; lay["yaxis"]["title"] = "Resenas"
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_treemap.clear()
+                with cont_treemap:
+                    if variedades:
+                        labels = [f[0] for f in variedades]
+                        values = [f[1] for f in variedades]
+                        fig = go.Figure(go.Treemap(
+                            labels=labels, parents=[""] * len(labels), values=values,
+                            marker=dict(colors=values, colorscale=[[0, "#D6EEF8"], [1, "#1E3A5F"]], showscale=False),
+                        ))
+                        fig.update_layout(plot_bgcolor="white", paper_bgcolor="white", margin=dict(t=10, b=10, l=10, r=10), height=340)
+                        ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+
+                cont_heatmap.clear()
+                with cont_heatmap:
+                    if heatmap_raw:
+                        _pc = Counter(r["label1"] for r in heatmap_raw)
+                        _vc = Counter(r["label2"] for r in heatmap_raw)
+                        top_p = [x for x, _ in _pc.most_common(8)]
+                        top_v = [x for x, _ in _vc.most_common(8)]
+                        heatmap_dict = {(r["label1"], r["label2"]): round(float(r["value1"]), 1) for r in heatmap_raw}
+                        matrix = [[heatmap_dict.get((p, v)) for v in top_v] for p in top_p]
+                        fig = go.Figure(go.Heatmap(
+                            z=matrix, x=top_v, y=top_p,
+                            colorscale=[[0, "#D6EEF8"], [0.5, "#4A9EBF"], [1, "#1E3A5F"]],
+                            text=[[f"{v:.1f}" if v else "" for v in row] for row in matrix],
+                            texttemplate="%{text}", textfont=dict(size=10), colorbar=dict(thickness=8),
+                        ))
+                        lay = _base_layout(height=340); lay["xaxis"]["tickangle"] = -30; lay["margin"]["l"] = 80; lay["margin"]["b"] = 80
+                        fig.update_layout(**lay); ui.plotly(fig).classes("w-full")
+                    else:
+                        ui.html('<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>')
+            except Exception as e:
+                ui.notify(f"Error cargando resumen inicial: {e}", type="negative")
+                _mostrar_estado_graficos("Usa Aplicar filtros para cargar los graficos.")
 
         def _renderizar():
-            where, params = _where()
-            join = _base_join()
             try:
-                conn = _db()
-                cur  = conn.cursor()
-
-                # Recolectar TODOS los datos de una vez — una sola pasada al cursor
-                cur.execute(f"SELECT fr.points {join} {_cond(where,'fr.points IS NOT NULL')} LIMIT 20000", params)
-                pts_hist = [r[0] for r in cur.fetchall()]
-
-                cur.execute(f"SELECT fr.price, fr.points {join} {_cond(where,'fr.price IS NOT NULL AND fr.points IS NOT NULL AND fr.price < 500')} LIMIT 4000", params)
-                scatter_data = cur.fetchall()
-
-                cur.execute(f"SELECT dpr.rango, dpr.id_precio, COUNT(*) as total {join} {where} GROUP BY dpr.rango, dpr.id_precio ORDER BY dpr.id_precio", params)
-                precio_rango = cur.fetchall()
-
-                cur.execute(f"SELECT dvar.variety, AVG(fr.points) as avg_pts {join} {_cond(where,'fr.points IS NOT NULL AND dvar.variety IS NOT NULL')} GROUP BY dvar.variety HAVING COUNT(*) > 200 ORDER BY avg_pts DESC LIMIT 10", params)
-                pts_variedad = cur.fetchall()
-
-                # Boxplot — top 6 paises en UNA query con IN
-                cur.execute(f"SELECT dp.country, COUNT(*) as total {join} {_cond(where,'dp.country IS NOT NULL')} GROUP BY dp.country ORDER BY total DESC LIMIT 6", params)
-                top_paises = [r[0] for r in cur.fetchall()]
-                boxplot_data = {}
-                if top_paises:
-                    ph = ",".join(["%s"] * len(top_paises))
-                    cur.execute(f"SELECT dp.country, fr.points {join} {_cond(where, f'fr.points IS NOT NULL AND dp.country IN ({ph})')} LIMIT 12000", params + top_paises)
-                    _bp = defaultdict(list)
-                    for country, pt in cur.fetchall():
-                        _bp[country].append(pt)
-                    boxplot_data = dict(_bp)
-
-                # Violin — top 6 variedades en UNA query con IN
-                cur.execute(f"SELECT dvar.variety, COUNT(*) as total {join} {_cond(where,'dvar.variety IS NOT NULL AND fr.price IS NOT NULL AND fr.price < 300')} GROUP BY dvar.variety ORDER BY total DESC LIMIT 6", params)
-                top_vars = [r[0] for r in cur.fetchall()]
-                violin_data = {}
-                if top_vars:
-                    ph = ",".join(["%s"] * len(top_vars))
-                    cur.execute(f"SELECT dvar.variety, fr.price {join} {_cond(where, f'fr.price IS NOT NULL AND fr.price < 300 AND dvar.variety IN ({ph})')} LIMIT 9000", params + top_vars)
-                    _vd = defaultdict(list)
-                    for var, pr in cur.fetchall():
-                        _vd[var].append(pr)
-                    violin_data = dict(_vd)
-
-                cur.execute(f"SELECT dp.country, AVG(fr.price) as avg_price {join} {_cond(where,'fr.price IS NOT NULL AND dp.country IS NOT NULL')} GROUP BY dp.country HAVING COUNT(*) > 100 ORDER BY avg_price DESC LIMIT 8", params)
-                precio_pais = cur.fetchall()
-
-                cur.execute(f"SELECT db.winery, AVG(fr.points) as avg_pts, COUNT(*) as total {join} {_cond(where,'fr.points IS NOT NULL AND db.winery IS NOT NULL')} GROUP BY db.winery HAVING COUNT(*) > 50 ORDER BY avg_pts DESC LIMIT 10", params)
-                pts_bodega = cur.fetchall()
-
-                cur.execute(f"SELECT dc.taster_name, AVG(fr.price) as avg_price, COUNT(*) as total {join} {_cond(where,'fr.price IS NOT NULL AND dc.taster_name IS NOT NULL')} GROUP BY dc.taster_name HAVING COUNT(*) > 50 ORDER BY avg_price DESC LIMIT 8", params)
-                precio_catador = cur.fetchall()
-
-                cur.execute(f"SELECT dprov.province, COUNT(*) as total {join} {_cond(where,'dprov.province IS NOT NULL')} GROUP BY dprov.province ORDER BY total DESC LIMIT 10", params)
-                provincias = cur.fetchall()
-
-                cur.execute(f"SELECT dvar.variety, COUNT(*) as total {join} {_cond(where,'dvar.variety IS NOT NULL')} GROUP BY dvar.variety ORDER BY total DESC LIMIT 15", params)
-                treemap_vars = cur.fetchall()
-
-                # Heatmap — UNA sola query GROUP BY pais x variedad (reemplaza 64 queries)
-                cur.execute(f"SELECT dp.country, dvar.variety, AVG(fr.points) as avg_pts {join} {_cond(where,'dp.country IS NOT NULL AND dvar.variety IS NOT NULL AND fr.points IS NOT NULL')} GROUP BY dp.country, dvar.variety HAVING COUNT(*) > 10 ORDER BY dp.country LIMIT 500", params)
-                heatmap_raw = cur.fetchall()
+                _mostrar_estado_graficos("Cargando graficos...")
+                data = crud.analytics_data(filtros)
+                pts_hist = data["pts_hist"]
+                scatter_data = data["scatter_data"]
+                precio_rango = data["precio_rango"]
+                pts_variedad = data["pts_variedad"]
+                top_paises = data["top_paises"]
+                boxplot_data = data["boxplot_data"]
+                top_vars = data["top_vars"]
+                violin_data = data["violin_data"]
+                precio_pais = data["precio_pais"]
+                pts_bodega = data["pts_bodega"]
+                precio_catador = data["precio_catador"]
+                provincias = data["provincias"]
+                treemap_vars = data["treemap_vars"]
+                heatmap_raw = data["heatmap_raw"]
                 _pc = Counter(r[0] for r in heatmap_raw)
                 _vc = Counter(r[1] for r in heatmap_raw)
                 top_p = [x for x, _ in _pc.most_common(8)]
                 top_v = [x for x, _ in _vc.most_common(8)]
                 heatmap_dict = {(r[0], r[1]): round(float(r[2]), 1) for r in heatmap_raw}
-
-                cur.close()
 
                 # Renderizar con datos ya en memoria
                 NO = '<div style="color:#8FA0B5;font-size:13px;padding:12px;">Sin datos</div>'
@@ -367,8 +527,8 @@ def analytics_page():
             inp_pmin.set_value(80); inp_pmax.set_value(100)
             inp_prmin.set_value(0); inp_prmax.set_value(5000)
             for k in filtros: filtros[k] = None
-            _renderizar()
+            _renderizar_resumen_inicial()
 
         btn_aplicar.on_click(aplicar)
         btn_limpiar.on_click(limpiar)
-        _renderizar()
+        _renderizar_resumen_inicial()

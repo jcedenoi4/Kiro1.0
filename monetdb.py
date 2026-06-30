@@ -272,6 +272,11 @@ def crear_tablas(cur):
             cur.execute(sql)
             print(f"   ✚ {nombre} creada")
             creadas += 1
+    try:
+        from app.backend.monetdb_routines import instalar_rutinas_app
+        instalar_rutinas_app(cur, print)
+    except Exception as e:
+        print(f"   ⚠ No se pudieron instalar rutinas almacenadas: {e}")
     print(f"\n   {creadas} tabla(s) nueva(s), {existentes} ya existían\n")
 
 

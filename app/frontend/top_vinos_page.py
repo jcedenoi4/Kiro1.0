@@ -6,7 +6,7 @@ Filtrable por país, variedad y rango de puntos.
 """
 
 from nicegui import ui
-from app.backend import auth
+from app.backend import auth, crud
 from app.frontend.layout import build_layout
 import plotly.graph_objects as go
 
@@ -43,10 +43,7 @@ def top_vinos_page():
         # ── Filtros ───────────────────────────────────────────────────
         def _opts(tabla, id_col, val_col, lim=200):
             try:
-                conn = _db(); cur = conn.cursor()
-                cur.execute(f"SELECT {val_col} FROM {tabla} WHERE {val_col} IS NOT NULL ORDER BY {val_col} LIMIT {lim}")
-                rows = [r[0] for r in cur.fetchall()]
-                cur.close()
+                rows = [r[1] for r in crud.get_opciones_dimension(tabla, id_col, val_col, lim)]
                 return ["Todos"] + rows
             except Exception:
                 return ["Todos"]
@@ -113,48 +110,29 @@ def top_vinos_page():
             top_n   = int(inp_top.value or 20)
             orden   = sel_orden.value
 
-            where_str, params = _where_extra(pais, variedad, pts_min)
-
-            order_sql = {
-                "points": "fr.points DESC, fr.price ASC",
-                "price":  "fr.price DESC",
-                "rel":    "(CAST(fr.points AS DOUBLE) / NULLIF(fr.price, 0)) DESC",
-            }.get(orden, "fr.points DESC")
-
             try:
-                conn = _db(); cur = conn.cursor()
+                pais_param = "" if pais == "Todos" else pais
+                var_param = "" if variedad == "Todos" else variedad
+                kpis = crud.top_vinos_kpis(pais_param, var_param, int(pts_min or 0))
+                total = kpis.get("total") or 0
+                avg_pts = kpis.get("avg_pts")
+                avg_price = kpis.get("avg_price")
+                max_pts = kpis.get("max_pts")
 
-                # KPIs
-                cur.execute(f"SELECT COUNT(*), AVG(fr.points), AVG(fr.price), MAX(fr.points) {_JOIN} WHERE {where_str}", params)
-                r = cur.fetchone()
-                total, avg_pts, avg_price, max_pts = r[0], r[1], r[2], r[3]
-
-                # Top vinos
-                cur.execute(f"""
-                    SELECT dv.title, dp.country, dvar.variety, db.winery, dc.taster_name,
-                           fr.points, fr.price,
-                           CAST(fr.points AS DOUBLE) / NULLIF(fr.price, 0) AS rel,
-                           fr.description
-                    {_JOIN} WHERE {where_str}
-                    ORDER BY {order_sql}
-                    LIMIT {top_n}
-                """, params)
-                cols = [d[0] for d in cur.description]
-                filas = [dict(zip(cols, row)) for row in cur.fetchall()]
-
-                # Distribución de puntos
-                cur.execute(f"SELECT fr.points {_JOIN} WHERE {where_str} LIMIT 10000", params)
-                puntos_list = [r[0] for r in cur.fetchall()]
-
-                # Top bodegas
-                cur.execute(f"""
-                    SELECT db.winery, AVG(fr.points) as avg_p, COUNT(*) as cnt
-                    {_JOIN} WHERE {where_str} AND db.winery IS NOT NULL
-                    GROUP BY db.winery HAVING COUNT(*) >= 5
-                    ORDER BY avg_p DESC LIMIT 10
-                """, params)
-                bodegas = cur.fetchall()
-                cur.close()
+                filas = crud.top_vinos(pais_param, var_param, int(pts_min or 0), orden, top_n)
+                puntos_list = [f["points"] for f in filas if f.get("points") is not None]
+                bodegas_map = {}
+                for f in filas:
+                    if not f.get("winery"):
+                        continue
+                    item = bodegas_map.setdefault(f["winery"], {"sum": 0, "cnt": 0})
+                    item["sum"] += float(f.get("points") or 0)
+                    item["cnt"] += 1
+                bodegas = sorted(
+                    [(k, v["sum"] / v["cnt"], v["cnt"]) for k, v in bodegas_map.items() if v["cnt"]],
+                    key=lambda x: x[1],
+                    reverse=True,
+                )[:10]
 
             except Exception as ex:
                 ui.notify(f"Error: {ex}", type="negative"); return

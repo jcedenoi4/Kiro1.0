@@ -45,12 +45,7 @@ def busqueda_page():
 
         def _opciones_fallback(tabla, id_col, val_col, limite=300):
             try:
-                conn = _db_ctx(); cur = conn.cursor()
-                cur.execute(
-                    f"SELECT {id_col}, {val_col} FROM {tabla} "
-                    f"WHERE {val_col} IS NOT NULL ORDER BY {val_col} LIMIT {limite}"
-                )
-                rows = cur.fetchall(); cur.close()
+                rows = crud.get_opciones_dimension(tabla, id_col, val_col, limite)
                 return {str(r[1]): str(r[1]) for r in rows}
             except Exception:
                 return {}
@@ -202,32 +197,12 @@ def busqueda_page():
 
         # ── Renderizar página de resultados ───────────────────────────
         def _renderizar_pagina():
-            where  = state["where"]
-            params = state["params"]
             offset = state["pagina"] * PAGE_SIZE
             total  = state["total"]
             total_pags = max(1, -(-total // PAGE_SIZE))
 
             try:
-                conn = _db_ctx(); cur = conn.cursor()
-                cur.execute(f"""
-                    SELECT fr.id_review,
-                           dv.title        AS vino,
-                           dp.country      AS pais,
-                           dvar.variety    AS variedad,
-                           db.winery       AS bodega,
-                           dc.taster_name  AS catador,
-                           dprov.province  AS provincia,
-                           dpr.rango       AS precio_rango,
-                           dpu.rango       AS puntos_rango,
-                           fr.points, fr.price
-                    {_BASE_JOIN} {where}
-                    ORDER BY fr.id_review
-                    LIMIT {PAGE_SIZE} OFFSET {offset}
-                """, params)
-                cols_desc = [d[0] for d in cur.description]
-                filas = [dict(zip(cols_desc, r)) for r in cur.fetchall()]
-                cur.close()
+                filas = crud.buscar_avanzado(state["filtros_snap"], PAGE_SIZE, offset)
             except Exception as ex:
                 estado_label.set_content(
                     f'<div style="color:#C0392B;font-size:13px;">Error: {ex}</div>'
@@ -304,10 +279,7 @@ def busqueda_page():
             state["pagina"] = 0
 
             try:
-                conn = _db_ctx(); cur = conn.cursor()
-                cur.execute(f"SELECT COUNT(*) {_BASE_JOIN} {where}", params)
-                state["total"] = cur.fetchone()[0]
-                cur.close()
+                state["total"] = crud.contar_busqueda_avanzada(f)
             except Exception as ex:
                 estado_label.set_content(
                     f'<div style="color:#C0392B;font-size:13px;">Error al contar: {ex}</div>'
@@ -332,8 +304,6 @@ def busqueda_page():
 
         # ── Exportar CSV (usa los filtros activos, sin límite de 500) ─
         def exportar_csv():
-            where  = state.get("where", "")
-            params = state.get("params", [])
             if not state.get("total"):
                 ui.notify("Primero realiza una búsqueda.", type="warning")
                 return
@@ -342,20 +312,7 @@ def busqueda_page():
                 '<div style="font-size:13px;color:#1E3A5F;">Generando CSV completo...</div>'
             )
             try:
-                conn = _db_ctx(); cur = conn.cursor()
-                cur.execute(f"""
-                    SELECT fr.id_review,
-                           dv.title AS vino, dp.country AS pais,
-                           dvar.variety AS variedad, db.winery AS bodega,
-                           dc.taster_name AS catador, dprov.province AS provincia,
-                           dpr.rango AS precio_rango, dpu.rango AS puntos_rango,
-                           fr.points, fr.price
-                    {_BASE_JOIN} {where}
-                    ORDER BY fr.id_review
-                """, params)
-                cols_desc = [d[0] for d in cur.description]
-                filas = [dict(zip(cols_desc, r)) for r in cur.fetchall()]
-                cur.close()
+                filas = crud.buscar_avanzado(state["filtros_snap"], int(state["total"]), 0)
             except Exception as ex:
                 estado_label.set_content(
                     f'<div style="color:#C0392B;font-size:13px;">Error al exportar: {ex}</div>'

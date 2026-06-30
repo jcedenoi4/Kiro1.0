@@ -19,10 +19,59 @@ PAGE_SIZE = 50
 
 import time
 _count_cache: dict = {}
+_analytics_cache: dict = {}
 _CACHE_TTL = 300
+_ANALYTICS_CACHE_TTL = 120
+_rutinas_reviews_instaladas = False
+_rutinas_clientes_instaladas = False
+_rutinas_analitica_instaladas = False
 
 def _conectar():
     return mdb.conectar_rapido()
+
+
+def _asegurar_rutinas_reviews():
+    global _rutinas_reviews_instaladas
+    if _rutinas_reviews_instaladas:
+        return
+    conn = _conectar()
+    cur = conn.cursor()
+    try:
+        from app.backend.monetdb_routines import instalar_rutinas_reviews
+        instalar_rutinas_reviews(cur)
+        _rutinas_reviews_instaladas = True
+    finally:
+        cur.close()
+
+
+def _asegurar_rutinas_clientes():
+    global _rutinas_clientes_instaladas
+    if _rutinas_clientes_instaladas:
+        return
+    conn = _conectar()
+    cur = conn.cursor()
+    try:
+        from app.backend.monetdb_routines import CLIENTE_ROUTINES
+        for sql in CLIENTE_ROUTINES:
+            cur.execute(sql)
+        _rutinas_clientes_instaladas = True
+    finally:
+        cur.close()
+
+
+def _asegurar_rutinas_analitica():
+    global _rutinas_analitica_instaladas
+    if _rutinas_analitica_instaladas:
+        return
+    conn = _conectar()
+    cur = conn.cursor()
+    try:
+        from app.backend.monetdb_routines import ANALYTICS_ROUTINES
+        for sql in ANALYTICS_ROUTINES:
+            cur.execute(sql)
+        _rutinas_analitica_instaladas = True
+    finally:
+        cur.close()
 
 
 def _query(sql: str, params=None) -> list[dict]:
@@ -67,42 +116,166 @@ def get_opciones_dimension(tabla: str, id_col: str, val_col: str, limite: int = 
     return [(r[id_col], r[val_col]) for r in rows]
 
 
+def dashboard_puntos() -> list[tuple]:
+    _asegurar_rutinas_analitica()
+    rows = _query("SELECT * FROM vt_dashboard_puntos()")
+    return [(r["rango"], r["total"]) for r in rows]
+
+
+def dashboard_precio() -> list[tuple]:
+    _asegurar_rutinas_analitica()
+    rows = _query("SELECT * FROM vt_dashboard_precio()")
+    return [(r["rango"], r["total"]) for r in rows]
+
+
+def dashboard_paises() -> list[tuple]:
+    _asegurar_rutinas_analitica()
+    rows = _query("SELECT * FROM vt_dashboard_paises()")
+    return [(r["country"], r["total"]) for r in rows]
+
+
+def dashboard_variedades() -> list[tuple]:
+    _asegurar_rutinas_analitica()
+    rows = _query("SELECT * FROM vt_dashboard_variedades()")
+    return [(r["variety"], r["total"]) for r in rows]
+
+
+def top_vinos_kpis(pais: str = "", variedad: str = "", puntos_min: int = 90) -> dict:
+    _asegurar_rutinas_analitica()
+    rows = _query(
+        "SELECT * FROM vt_top_vinos_kpis(%s, %s, %s)",
+        [pais or "", variedad or "", int(puntos_min or 0)]
+    )
+    return rows[0] if rows else {"total": 0, "avg_pts": 0, "avg_price": 0, "max_pts": 0}
+
+
+def top_vinos(pais: str = "", variedad: str = "", puntos_min: int = 90,
+              orden: str = "points", limite: int = 20) -> list[dict]:
+    _asegurar_rutinas_analitica()
+    rows = _query(
+        "SELECT * FROM vt_top_vinos(%s, %s, %s, %s, %s)",
+        [pais or "", variedad or "", int(puntos_min or 0), orden or "points", int(limite or 20)]
+    )
+    return rows[:int(limite or 20)]
+
+
+def analytics_metric(metric: str, filtros: dict) -> list[dict]:
+    _asegurar_rutinas_analitica()
+    return _query(
+        "SELECT * FROM vt_analytics_metric(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        [
+            metric,
+            filtros.get("pais") or "",
+            filtros.get("variedad") or "",
+            filtros.get("catador") or "",
+            filtros.get("bodega") or "",
+            int(filtros.get("puntos_min") if filtros.get("puntos_min") is not None else 80),
+            int(filtros.get("puntos_max") if filtros.get("puntos_max") is not None else 100),
+            float(filtros.get("precio_min") if filtros.get("precio_min") is not None else 0),
+            float(filtros.get("precio_max") if filtros.get("precio_max") is not None else 5000),
+        ],
+    )
+
+
+def _busqueda_params(filtros: dict) -> list:
+    texto = (filtros.get("texto") or "").strip()
+    return [
+        f"%{texto.upper()}%" if texto else "",
+        filtros.get("pais") or "",
+        filtros.get("variedad") or "",
+        filtros.get("catador") or "",
+        filtros.get("bodega") or "",
+        int(filtros.get("puntos_min") if filtros.get("puntos_min") is not None else 80),
+        int(filtros.get("puntos_max") if filtros.get("puntos_max") is not None else 100),
+        float(filtros.get("precio_min") if filtros.get("precio_min") is not None else 0),
+        float(filtros.get("precio_max") if filtros.get("precio_max") is not None else 5000),
+    ]
+
+
+def buscar_avanzado(filtros: dict, limite: int = PAGE_SIZE, offset: int = 0) -> list[dict]:
+    _asegurar_rutinas_analitica()
+    rows = _query(
+        "SELECT * FROM vt_busqueda_avanzada(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        _busqueda_params(filtros) + [limite, offset],
+    )
+    return rows[int(offset):int(offset) + int(limite)]
+
+
+def contar_busqueda_avanzada(filtros: dict) -> int:
+    _asegurar_rutinas_analitica()
+    rows = _query(
+        "SELECT total FROM vt_count_busqueda_avanzada(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        _busqueda_params(filtros),
+    )
+    return rows[0]["total"] if rows else 0
+
+
+def catadores_resumen() -> list[dict]:
+    _asegurar_rutinas_analitica()
+    return _query("SELECT * FROM vt_catadores_resumen()")
+
+
+def catador_points(taster_name: str) -> list[int]:
+    _asegurar_rutinas_analitica()
+    rows = _query("SELECT points FROM vt_catador_points(%s)", [taster_name])
+    return [r["points"] for r in rows]
+
+
+def analytics_data(filtros: dict) -> dict:
+    key = tuple(
+        filtros.get(k)
+        for k in ("pais", "variedad", "catador", "bodega", "puntos_min", "puntos_max", "precio_min", "precio_max")
+    )
+    now = time.time()
+    cached = _analytics_cache.get(key)
+    if cached and (now - cached["ts"]) < _ANALYTICS_CACHE_TTL:
+        return cached["val"]
+
+    hist = analytics_metric("hist_points", filtros)
+    scatter = analytics_metric("scatter_price_points", filtros)
+    precio_rango = analytics_metric("price_range", filtros)
+    pts_variedad = analytics_metric("avg_points_variety", filtros)
+    country_points = analytics_metric("top_country_points", filtros)
+    variety_prices = analytics_metric("top_variety_price", filtros)
+    heatmap = analytics_metric("heatmap_country_variety", filtros)
+
+    boxplot = {}
+    for row in country_points:
+        boxplot.setdefault(row["label1"], []).append(row["value1"])
+
+    violin = {}
+    for row in variety_prices:
+        violin.setdefault(row["label1"], []).append(row["value1"])
+
+    val = {
+        "pts_hist": [r["value1"] for r in hist],
+        "scatter_data": [(r["value1"], r["value2"]) for r in scatter],
+        "precio_rango": [(r["label1"], r["value1"], r["total"]) for r in precio_rango],
+        "pts_variedad": [(r["label1"], r["value1"]) for r in pts_variedad],
+        "top_paises": list(boxplot.keys())[:6],
+        "boxplot_data": boxplot,
+        "top_vars": list(violin.keys())[:6],
+        "violin_data": violin,
+        "precio_pais": [(r["label1"], r["value1"]) for r in analytics_metric("avg_price_country", filtros)],
+        "pts_bodega": [(r["label1"], r["value1"], r["total"]) for r in analytics_metric("avg_points_winery", filtros)],
+        "precio_catador": [(r["label1"], r["value1"], r["total"]) for r in analytics_metric("avg_price_taster", filtros)],
+        "provincias": [(r["label1"], r["total"]) for r in analytics_metric("province_counts", filtros)],
+        "treemap_vars": [(r["label1"], r["total"]) for r in analytics_metric("variety_counts", filtros)],
+        "heatmap_raw": [(r["label1"], r["label2"], r["value1"]) for r in heatmap],
+    }
+    _analytics_cache[key] = {"ts": now, "val": val}
+    return val
+
+
 # ── fact_reviews ─────────────────────────────────────────────────
 
 def get_reviews(limite=PAGE_SIZE, offset=0) -> list[dict]:
-    return _query(
-        """
-        SELECT
-            fr.id_review,
-            dv.title        AS vino,
-            dp.country      AS pais,
-            dprov.province  AS provincia,
-            dr.region_1     AS region,
-            dc.taster_name  AS catador,
-            db.winery       AS bodega,
-            dvar.variety    AS variedad,
-            ddes.designation,
-            dpr.rango       AS precio_rango,
-            dpu.rango       AS puntos_rango,
-            fr.points,
-            fr.price,
-            fr.description
-        FROM fact_reviews fr
-        LEFT JOIN dim_vino        dv    ON fr.id_vino        = dv.id_vino
-        LEFT JOIN dim_pais        dp    ON fr.id_pais        = dp.id_pais
-        LEFT JOIN dim_provincia   dprov ON fr.id_provincia   = dprov.id_provincia
-        LEFT JOIN dim_region      dr    ON fr.id_region      = dr.id_region
-        LEFT JOIN dim_catador     dc    ON fr.id_catador     = dc.id_catador
-        LEFT JOIN dim_bodega      db    ON fr.id_bodega      = db.id_bodega
-        LEFT JOIN dim_variedad    dvar  ON fr.id_variedad    = dvar.id_variedad
-        LEFT JOIN dim_designation ddes  ON fr.id_designation = ddes.id_designation
-        LEFT JOIN dim_precio      dpr   ON fr.id_precio      = dpr.id_precio
-        LEFT JOIN dim_puntos      dpu   ON fr.id_puntos      = dpu.id_puntos
-        ORDER BY fr.id_review
-        LIMIT %s OFFSET %s
-        """,
+    _asegurar_rutinas_reviews()
+    rows = _query(
+        "SELECT * FROM vt_reviews(%s, %s)",
         [limite, offset]
     )
+    return rows[int(offset):int(offset) + int(limite)]
 
 
 def get_rango_precio(price: float) -> int | None:
@@ -124,29 +297,10 @@ def get_rango_puntos(points: int) -> int | None:
 
 
 def contar_reviews(texto: str = "") -> int:
+    _asegurar_rutinas_reviews()
     if texto:
         pat = f"%{texto.upper()}%"
-        rows = _query(
-            """
-            SELECT COUNT(*) as total
-            FROM fact_reviews fr
-            LEFT JOIN dim_vino      dv   ON fr.id_vino    = dv.id_vino
-            LEFT JOIN dim_pais      dp   ON fr.id_pais    = dp.id_pais
-            LEFT JOIN dim_catador   dc   ON fr.id_catador = dc.id_catador
-            LEFT JOIN dim_bodega    db   ON fr.id_bodega  = db.id_bodega
-            LEFT JOIN dim_variedad  dvar ON fr.id_variedad = dvar.id_variedad
-            WHERE
-                UPPER(CAST(fr.id_review AS VARCHAR)) LIKE %s
-                OR UPPER(dv.title)       LIKE %s
-                OR UPPER(dp.country)     LIKE %s
-                OR UPPER(dc.taster_name) LIKE %s
-                OR UPPER(db.winery)      LIKE %s
-                OR UPPER(dvar.variety)   LIKE %s
-                OR UPPER(CAST(fr.points AS VARCHAR)) LIKE %s
-                OR UPPER(CAST(fr.price  AS VARCHAR)) LIKE %s
-            """,
-            [pat] * 8
-        )
+        rows = _query("SELECT total FROM vt_count_reviews(%s)", [pat])
         return rows[0]["total"] if rows else 0
     else:
         clave = "count_fact_reviews"
@@ -154,32 +308,55 @@ def contar_reviews(texto: str = "") -> int:
         # Usar cache solo si existe Y no ha expirado
         if clave in _count_cache and (now - _count_cache[clave]["ts"]) < _CACHE_TTL:
             return _count_cache[clave]["val"]
-        rows = _query("SELECT COUNT(*) as total FROM fact_reviews")
+        rows = _query("SELECT total FROM vt_count_reviews('')")
         val = rows[0]["total"] if rows else 0
         _count_cache[clave] = {"val": val, "ts": now}
         return val
 
 
 def get_review(id_review: int) -> dict | None:
+    _asegurar_rutinas_reviews()
     rows = _query(
-        "SELECT id_review, id_vino, id_pais, id_provincia, id_region, "
-        "id_catador, id_bodega, id_variedad, id_designation, "
-        "id_puntos, id_precio, points, price, description "
-        "FROM fact_reviews WHERE id_review = %s",
+        "SELECT * FROM vt_get_review(%s)",
         [id_review]
     )
     return rows[0] if rows else None
 
 
 def actualizar_review(id_review: int, points: int, price: float, description: str):
+    _asegurar_rutinas_reviews()
     _ejecutar(
-        "UPDATE fact_reviews SET points=%s, price=%s, description=%s WHERE id_review=%s",
-        [points, price, description, id_review]
+        "CALL vt_update_review(%s, %s, %s, %s)",
+        [id_review, points, price, description]
+    )
+
+
+def actualizar_review_full(id_review: int, datos: dict):
+    _asegurar_rutinas_reviews()
+    _ejecutar(
+        "CALL vt_update_review_full(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        [
+            id_review,
+            datos.get("id_vino"),
+            datos.get("id_pais"),
+            datos.get("id_provincia"),
+            datos.get("id_region"),
+            datos.get("id_catador"),
+            datos.get("id_bodega"),
+            datos.get("id_variedad"),
+            datos.get("id_designation"),
+            datos.get("id_puntos"),
+            datos.get("id_precio"),
+            datos.get("points"),
+            datos.get("price"),
+            datos.get("description", ""),
+        ]
     )
 
 
 def eliminar_review(id_review: int):
-    _ejecutar("DELETE FROM fact_reviews WHERE id_review = %s", [id_review])
+    _asegurar_rutinas_reviews()
+    _ejecutar("CALL vt_delete_review(%s)", [id_review])
 
 
 # ── Dimensiones genéricas ─────────────────────────────────────────
@@ -245,49 +422,13 @@ def contar_dimension(tabla: str, texto: str = "") -> int:
 
 
 def buscar_reviews(texto: str, limite=PAGE_SIZE, offset=0) -> list[dict]:
+    _asegurar_rutinas_reviews()
     pat = f"%{texto.upper()}%"
-    return _query(
-        """
-        SELECT
-            fr.id_review,
-            dv.title        AS vino,
-            dp.country      AS pais,
-            dprov.province  AS provincia,
-            dr.region_1     AS region,
-            dc.taster_name  AS catador,
-            db.winery       AS bodega,
-            dvar.variety    AS variedad,
-            ddes.designation,
-            dpr.rango       AS precio_rango,
-            dpu.rango       AS puntos_rango,
-            fr.points,
-            fr.price,
-            fr.description
-        FROM fact_reviews fr
-        LEFT JOIN dim_vino        dv    ON fr.id_vino        = dv.id_vino
-        LEFT JOIN dim_pais        dp    ON fr.id_pais        = dp.id_pais
-        LEFT JOIN dim_provincia   dprov ON fr.id_provincia   = dprov.id_provincia
-        LEFT JOIN dim_region      dr    ON fr.id_region      = dr.id_region
-        LEFT JOIN dim_catador     dc    ON fr.id_catador     = dc.id_catador
-        LEFT JOIN dim_bodega      db    ON fr.id_bodega      = db.id_bodega
-        LEFT JOIN dim_variedad    dvar  ON fr.id_variedad    = dvar.id_variedad
-        LEFT JOIN dim_designation ddes  ON fr.id_designation = ddes.id_designation
-        LEFT JOIN dim_precio      dpr   ON fr.id_precio      = dpr.id_precio
-        LEFT JOIN dim_puntos      dpu   ON fr.id_puntos      = dpu.id_puntos
-        WHERE
-            UPPER(CAST(fr.id_review AS VARCHAR)) LIKE %s
-            OR UPPER(dv.title)        LIKE %s
-            OR UPPER(dp.country)      LIKE %s
-            OR UPPER(dc.taster_name)  LIKE %s
-            OR UPPER(db.winery)       LIKE %s
-            OR UPPER(dvar.variety)    LIKE %s
-            OR UPPER(CAST(fr.points AS VARCHAR)) LIKE %s
-            OR UPPER(CAST(fr.price  AS VARCHAR)) LIKE %s
-        ORDER BY fr.id_review
-        LIMIT %s OFFSET %s
-        """,
-        [pat] * 8 + [limite, offset]
+    rows = _query(
+        "SELECT * FROM vt_search_reviews(%s, %s, %s)",
+        [pat, limite, offset]
     )
+    return rows[int(offset):int(offset) + int(limite)]
 
 
 def get_dimension_row(tabla: str, id_col: str, id_val: int) -> dict | None:
@@ -307,13 +448,26 @@ def crear_review(datos: dict) -> int:
     id_puntos, id_precio, points, price, description
     Retorna el id_review generado.
     """
+    _asegurar_rutinas_reviews()
     next_id = _next_id("fact_reviews", "id_review")
-    datos_con_id = {"id_review": next_id, **datos}
-    cols = ", ".join(datos_con_id.keys())
-    placeholders = ", ".join(["%s"] * len(datos_con_id))
     _ejecutar(
-        f"INSERT INTO fact_reviews ({cols}) VALUES ({placeholders})",
-        list(datos_con_id.values())
+        "CALL vt_insert_review(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        [
+            next_id,
+            datos.get("id_vino"),
+            datos.get("id_pais"),
+            datos.get("id_provincia"),
+            datos.get("id_region"),
+            datos.get("id_catador"),
+            datos.get("id_bodega"),
+            datos.get("id_variedad"),
+            datos.get("id_designation"),
+            datos.get("id_puntos"),
+            datos.get("id_precio"),
+            datos.get("points"),
+            datos.get("price"),
+            datos.get("description", ""),
+        ]
     )
     return next_id
 
@@ -405,45 +559,31 @@ def crear_tablas_clientes():
 
 
 def get_clientes(limite: int = 200, offset: int = 0, texto: str = "") -> list:
-    if texto:
-        pat = f"%{texto.upper()}%"
-        return _query(
-            "SELECT id_cliente, nombre, email, empresa, telefono, plan, estado, "
-            "fecha_inicio, fecha_vence, creado_en FROM clientes "
-            "WHERE UPPER(nombre) LIKE %s OR UPPER(email) LIKE %s OR UPPER(empresa) LIKE %s "
-            "ORDER BY id_cliente LIMIT %s OFFSET %s",
-            [pat, pat, pat, limite, offset]
-        )
-    return _query(
-        "SELECT id_cliente, nombre, email, empresa, telefono, plan, estado, "
-        "fecha_inicio, fecha_vence, creado_en FROM clientes "
-        "ORDER BY id_cliente LIMIT %s OFFSET %s",
-        [limite, offset]
+    _asegurar_rutinas_clientes()
+    pat = f"%{texto.upper()}%" if texto else ""
+    rows = _query(
+        "SELECT * FROM vt_clientes(%s, %s, %s)",
+        [pat, limite, offset]
     )
+    return rows[int(offset):int(offset) + int(limite)]
 
 
 def contar_clientes(texto: str = "") -> int:
-    if texto:
-        pat = f"%{texto.upper()}%"
-        rows = _query(
-            "SELECT COUNT(*) as c FROM clientes "
-            "WHERE UPPER(nombre) LIKE %s OR UPPER(email) LIKE %s OR UPPER(empresa) LIKE %s",
-            [pat, pat, pat]
-        )
-    else:
-        rows = _query("SELECT COUNT(*) as c FROM clientes")
-    return rows[0]["c"] if rows else 0
+    _asegurar_rutinas_clientes()
+    pat = f"%{texto.upper()}%" if texto else ""
+    rows = _query("SELECT total FROM vt_count_clientes(%s)", [pat])
+    return rows[0]["total"] if rows else 0
 
 
 def crear_cliente(nombre: str, email: str, empresa: str, telefono: str,
                   plan: str, fecha_inicio: str, fecha_vence: str) -> tuple[bool, str]:
     try:
+        _asegurar_rutinas_clientes()
         rows = _query("SELECT COALESCE(MAX(id_cliente), 0) + 1 as next_id FROM clientes")
         next_id = rows[0]["next_id"] if rows else 1
         _ejecutar(
-            "INSERT INTO clientes (id_cliente, nombre, email, empresa, telefono, plan, estado, "
-            "fecha_inicio, fecha_vence, creado_en) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,NOW())",
-            [next_id, nombre, email, empresa, telefono, plan, "Activo", fecha_inicio, fecha_vence]
+            "CALL vt_insert_cliente(%s, %s, %s, %s, %s, %s, %s, %s)",
+            [next_id, nombre, email, empresa, telefono, plan, fecha_inicio, fecha_vence]
         )
         return True, "Cliente creado correctamente."
     except Exception as e:
@@ -454,10 +594,10 @@ def editar_cliente(id_cliente: int, nombre: str, email: str, empresa: str,
                    telefono: str, plan: str, estado: str,
                    fecha_inicio: str, fecha_vence: str) -> tuple[bool, str]:
     try:
+        _asegurar_rutinas_clientes()
         _ejecutar(
-            "UPDATE clientes SET nombre=%s, email=%s, empresa=%s, telefono=%s, "
-            "plan=%s, estado=%s, fecha_inicio=%s, fecha_vence=%s WHERE id_cliente=%s",
-            [nombre, email, empresa, telefono, plan, estado, fecha_inicio, fecha_vence, id_cliente]
+            "CALL vt_update_cliente(%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            [id_cliente, nombre, email, empresa, telefono, plan, estado, fecha_inicio, fecha_vence]
         )
         return True, "Cliente actualizado."
     except Exception as e:
@@ -466,7 +606,8 @@ def editar_cliente(id_cliente: int, nombre: str, email: str, empresa: str,
 
 def eliminar_cliente(id_cliente: int) -> tuple[bool, str]:
     try:
-        _ejecutar("DELETE FROM clientes WHERE id_cliente=%s", [id_cliente])
+        _asegurar_rutinas_clientes()
+        _ejecutar("CALL vt_delete_cliente(%s)", [id_cliente])
         return True, "Cliente eliminado."
     except Exception as e:
         return False, str(e)
@@ -475,13 +616,9 @@ def eliminar_cliente(id_cliente: int) -> tuple[bool, str]:
 def get_clientes_por_vencer(dias: int = 30) -> list:
     """Retorna clientes cuya suscripción vence en los próximos `dias` días."""
     try:
+        _asegurar_rutinas_clientes()
         return _query(
-            "SELECT id_cliente, nombre, email, empresa, plan, estado, fecha_vence "
-            "FROM clientes WHERE estado = 'Activo' "
-            "AND fecha_vence IS NOT NULL "
-            "AND fecha_vence <= CURRENT_DATE + INTERVAL '%s' DAY "
-            "AND fecha_vence >= CURRENT_DATE "
-            "ORDER BY fecha_vence",
+            "SELECT * FROM vt_clientes_por_vencer(%s)",
             [dias]
         )
     except Exception:

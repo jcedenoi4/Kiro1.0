@@ -876,12 +876,7 @@ def _render_tabla(tabla: str, solo_lectura: bool = False):
                                 if not isinstance(add_inputs["description"], tuple)
                                 else add_inputs["description"][0].value or ""
                             )
-                            next_id      = crud._next_id("fact_reviews", "id_review")
-                            datos_con_id = {"id_review": next_id, **datos}
-                            crud._ejecutar(
-                                f"INSERT INTO fact_reviews ({','.join(datos_con_id.keys())}) VALUES ({','.join(['%s']*len(datos_con_id))})",
-                                list(datos_con_id.values())
-                            )
+                            crud.crear_review(datos)
                         else:
                             datos = {}
                             for field, _, ftype in campos:
@@ -1022,11 +1017,7 @@ def _render_tabla(tabla: str, solo_lectura: bool = False):
                             datos["points"]      = int(edit_inputs["points"].value or 0)
                             datos["price"]       = float(edit_inputs["price"].value or 0)
                             datos["description"] = str(edit_inputs["description"].value or "")
-                            sets = ", ".join([f"{k}=%s" for k in datos])
-                            crud._ejecutar(
-                                f"UPDATE fact_reviews SET {sets} WHERE id_review=%s",
-                                list(datos.values()) + [id_val]
-                            )
+                            crud.actualizar_review_full(id_val, datos)
                         else:
                             id_col = crud.DIMENSIONES[tabla][0]
                             sets   = ", ".join([f"{f}=%s" for f, _, _ in campos])

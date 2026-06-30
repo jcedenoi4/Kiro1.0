@@ -6,6 +6,7 @@ Layout compartido: Sidebar colapsable + Topbar para VinoTech.
 
 from nicegui import ui
 from app.backend import auth
+from app.backend import alertas as alrt
 from app.frontend.theme import inject_styles, COLORS
 
 
@@ -100,6 +101,7 @@ PAGE_TITLES = {
     "/reportes":        ("Reportes",            "Generación de reportes PDF y CSV"),
     "/alertas":         ("Alertas",             "Alertas personalizadas sobre el dataset"),
     "/config":          ("Configuración",       "Parámetros del sistema"),
+    "/perfil":          ("Mi Perfil",           "Editar tu información personal y contraseña"),
 }
 
 
@@ -113,7 +115,21 @@ def build_layout(current_path: str):
     rol      = auth.rol_actual()
     initials = usuario[:2].upper()
 
-    title, subtitle = PAGE_TITLES.get(current_path, ("VinoTech", ""))
+    title, _ = PAGE_TITLES.get(current_path, ("VinoTech", ""))
+    try:
+        alertas_vivas = alrt.get_resumen_alertas(
+            auth.usuario_actual() if not auth.es_admin() else ""
+        ).get("en_vivo", 0)
+    except Exception:
+        alertas_vivas = 0
+    alerta_badge = ""
+    if alertas_vivas:
+        alerta_badge = (
+            f'<a href="/alertas" style="display:inline-flex;align-items:center;gap:6px;'
+            f'background:#FDEEEE;color:#C0392B;border:1px solid #F0BBBB;'
+            f'border-radius:999px;padding:6px 12px;font-size:12px;font-weight:700;'
+            f'text-decoration:none;">{_ICON_SVG["bell"]}<span>{alertas_vivas} alerta(s)</span></a>'
+        )
 
     # ── Sidebar HTML (filtrado por rol) ──────────────────────────────
     nav_html = ""
@@ -185,11 +201,21 @@ def build_layout(current_path: str):
             {nav_html}
         </nav>
         <div class="vt-sidebar-footer">
-            <div class="vt-avatar">{initials}</div>
-            <div class="vt-user-info">
-                <div class="vt-user-name">{auth.nombre_actual() or usuario.capitalize()}</div>
-                <div class="vt-user-role">{auth.rol_actual()}</div>
-            </div>
+            <a href="/perfil" style="display:flex;align-items:center;gap:12px;text-decoration:none;
+               padding:4px 6px;border-radius:10px;transition:background 0.15s;"
+               onmouseover="this.style.background='rgba(255,255,255,0.08)'"
+               onmouseout="this.style.background='transparent'">
+                <div class="vt-avatar">{initials}</div>
+                <div class="vt-user-info">
+                    <div class="vt-user-name">{auth.nombre_actual() or usuario.capitalize()}</div>
+                    <div class="vt-user-role">{auth.rol_actual()}</div>
+                </div>
+                <svg viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.4)" stroke-width="1.8"
+                     style="width:14px;height:14px;margin-left:auto;flex-shrink:0;">
+                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+                </svg>
+            </a>
         </div>
     </aside>"""
 
@@ -205,6 +231,9 @@ def build_layout(current_path: str):
                 <div class="vt-page-title">{title}</div>
                 <div class="vt-breadcrumb">VinoTech &rsaquo; {title}</div>
             </div>
+        </div>
+        <div style="margin-left:auto;display:flex;align-items:center;gap:12px;">
+            {alerta_badge}
         </div>
     </header>"""
 
